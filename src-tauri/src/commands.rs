@@ -154,6 +154,25 @@ pub async fn verify_app_lock(
 }
 
 #[tauri::command]
+pub async fn get_disk_space(state: State<'_, DesktopState>) -> Result<DiskSpace, String> {
+    let settings = state.service.settings().await;
+    let space = mailbackup_runtime::disk::disk_space(&settings.archive_dir).map_err(error)?;
+    Ok(DiskSpace {
+        total_bytes: space.total_bytes,
+        free_bytes: space.free_bytes,
+        available_bytes: space.available_bytes,
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskSpace {
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub available_bytes: u64,
+}
+
+#[tauri::command]
 pub async fn start_backup(
     state: State<'_, DesktopState>,
     account_ids: Vec<AccountId>,

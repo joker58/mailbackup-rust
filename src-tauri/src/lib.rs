@@ -174,6 +174,7 @@ pub fn run() {
             commands::app_lock_status,
             commands::configure_app_lock,
             commands::verify_app_lock,
+            commands::get_disk_space,
             commands::start_backup,
             commands::stop_backup,
             commands::active_runs,

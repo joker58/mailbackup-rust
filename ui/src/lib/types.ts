@@ -361,6 +361,12 @@ export interface AppInfo {
   systemLocale: string;
 }
 
+export interface DiskSpace {
+  totalBytes: number;
+  freeBytes: number;
+  availableBytes: number;
+}
+
 export interface TestResult {
   kind: DataKind;
   ok: boolean;

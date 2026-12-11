@@ -12,6 +12,7 @@ import type {
   ArchiveSearchPage,
   BackupRun,
   DataKind,
+  DiskSpace,
   ImportReport,
   RetentionRule,
   RestoreJob,
@@ -56,6 +57,7 @@ export const api = {
   exportTemplate: () => guard(invoke<string>("export_template")),
   exportRestoreTemplate: () => guard(invoke<string>("export_restore_template")),
   getSettings: () => guard(invoke<Settings>("get_settings")),
+  getDiskSpace: () => guard(invoke<DiskSpace>("get_disk_space")),
   saveSettings: (settings: Settings) =>
     guard(invoke<Settings>("save_settings", { settings })),
   appLockStatus: () => guard(invoke<boolean>("app_lock_status")),

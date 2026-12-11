@@ -26,6 +26,10 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${value.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }
 
+export function formatGigabytes(bytes: number | null | undefined): string {
+  return `${((bytes ?? 0) / 1024 ** 3).toFixed(2)} GB`;
+}
+
 export function runStatusClass(status: RunStatus): string {
   return `badge badge-${status}`;
 }

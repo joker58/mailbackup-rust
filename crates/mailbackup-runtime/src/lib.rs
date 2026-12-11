@@ -7,6 +7,7 @@
 mod applock;
 pub mod archive_view;
 pub mod csv;
+pub mod disk;
 pub mod events;
 pub mod logging;
 pub mod notify;

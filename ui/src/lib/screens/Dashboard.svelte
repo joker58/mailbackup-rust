@@ -12,8 +12,8 @@
     toast,
     type LiveProgress
   } from "../stores";
-  import { DATA_KINDS, type AccountStatus, type AccountView, type DataKind } from "../types";
-  import { formatBytes, formatDate, kindLabel, runStatusClass } from "../format";
+  import { DATA_KINDS, type AccountStatus, type AccountView, type DataKind, type DiskSpace } from "../types";
+  import { formatBytes, formatDate, formatGigabytes, kindLabel, runStatusClass } from "../format";
   import StatusDot from "../components/StatusDot.svelte";
   import ProgressBar from "../components/ProgressBar.svelte";
   import Modal from "../components/Modal.svelte";
@@ -24,9 +24,20 @@
   let selected = $state<{ view: AccountView; kind: DataKind; status: AccountStatus } | null>(null);
   let busy = $state<string | null>(null);
   let search = $state("");
+  let disk = $state<DiskSpace | null>(null);
   type SortKey = "email" | "mailCount" | "mailBytes" | "lastBackup" | `kind:${DataKind}`;
   let sortKey = $state<SortKey>("email");
   let sortDir = $state<1 | -1>(1);
+
+  const kpiMailboxes = $derived($accounts.length);
+  const kpiEnabled = $derived($accounts.filter((view) => view.account.enabled).length);
+  const kpiMailBytes = $derived($accounts.reduce((sum, view) => sum + view.mail.bytes, 0));
+  const kpiMessages = $derived($accounts.reduce((sum, view) => sum + view.mail.count, 0));
+  const kpiErrors = $derived(
+    $accounts.filter((view) =>
+      DATA_KINDS.some((kind) => accountStatus(view, kind).state === "error")
+    ).length
+  );
 
   const visibleAccounts = $derived.by(() => {
     const needle = search.trim().toLowerCase();
@@ -80,11 +91,19 @@
     loading = true;
     error = null;
     try {
-      await Promise.all([refreshAccounts(), refreshActiveRuns()]);
+      await Promise.all([refreshAccounts(), refreshActiveRuns(), loadDisk()]);
     } catch (cause) {
       error = String(cause);
     } finally {
       loading = false;
+    }
+  }
+
+  async function loadDisk() {
+    try {
+      disk = await api.getDiskSpace();
+    } catch {
+      disk = null;
     }
   }
 
@@ -160,6 +179,41 @@
 {#if error}
   <div class="warning" style="margin-bottom:16px">{error}</div>
 {/if}
+
+<section class="kpi-grid">
+  <div class="card tight kpi-card">
+    <div class="kpi-label">{$t("dashboard.kpiMailboxes")}</div>
+    <div class="kpi-value">{kpiMailboxes}</div>
+    <div class="kpi-hint">
+      {$t("dashboard.kpiEnabled").replace("{count}", String(kpiEnabled))}
+    </div>
+  </div>
+  <div class="card tight kpi-card">
+    <div class="kpi-label">{$t("dashboard.kpiMailSize")}</div>
+    <div class="kpi-value">{formatGigabytes(kpiMailBytes)}</div>
+    <div class="kpi-hint">
+      {$t("dashboard.kpiMessages").replace("{count}", kpiMessages.toLocaleString())}
+    </div>
+  </div>
+  <div class="card tight kpi-card">
+    <div class="kpi-label">{$t("dashboard.kpiFreeDisk")}</div>
+    <div class="kpi-value">{disk ? formatBytes(disk.availableBytes) : "—"}</div>
+    <div class="kpi-hint">
+      {disk
+        ? $t("dashboard.kpiDiskTotal").replace("{total}", formatBytes(disk.totalBytes))
+        : $t("dashboard.kpiDiskUnknown")}
+    </div>
+  </div>
+  <div class="card tight kpi-card" class:error={kpiErrors > 0}>
+    <div class="kpi-label">{$t("dashboard.kpiErrors")}</div>
+    <div class="kpi-value">{kpiErrors}</div>
+    <div class="kpi-hint">
+      {kpiErrors > 0
+        ? $t("dashboard.kpiErrorsHint")
+        : $t("dashboard.kpiNoErrors")}
+    </div>
+  </div>
+</section>
 
 <section class="card" style="margin-bottom:18px">
   <div class="card-title">
@@ -366,6 +420,48 @@
 </Modal>
 
 <style>
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .kpi-card {
+    min-width: 0;
+  }
+  .kpi-card.error .kpi-value {
+    color: var(--danger, #ef4444);
+  }
+  .kpi-label {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .kpi-value {
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.2;
+    margin: 6px 0 2px;
+  }
+  .kpi-hint {
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @media (max-width: 900px) {
+    .kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 520px) {
+    .kpi-grid {
+      grid-template-columns: 1fr;
+    }
+  }
   .th-sort {
     border: 0;
     background: transparent;
