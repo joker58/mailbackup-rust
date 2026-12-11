@@ -246,9 +246,10 @@ code,
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  max-width: 380px;
-  min-width: 0;
-  flex-shrink: 1;
+  width: min(560px, 52vw);
+  min-width: 250px;
+  max-width: 560px;
+  flex: 1 1 420px;
   padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -264,6 +265,7 @@ code,
 }
 
 .archive-path {
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -272,6 +274,7 @@ code,
 }
 
 .archive-open {
+  flex: 0 0 auto;
   color: var(--accent);
   font-weight: 650;
   white-space: nowrap;
@@ -1028,10 +1031,9 @@ tbody tr.clickable:hover {
     grid-template-columns: 76px minmax(0, 1fr);
   }
   .archive-chip {
-    max-width: 200px;
-  }
-  .archive-open {
-    display: none;
+    width: min(360px, 55vw);
+    min-width: 240px;
+    max-width: 360px;
   }
   .brand-text,
   .nav span,

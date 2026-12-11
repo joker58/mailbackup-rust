@@ -267,17 +267,17 @@
 
   async function checkUpdates() {
     checkingUpdate = true;
-    updateStatus = "Проверка…";
+    updateStatus = $t("settings.checkingUpdates");
     try {
       const { check } = await import("@tauri-apps/plugin-updater");
       const update = await check();
       if (update) {
         pendingUpdate = update;
-        updateStatus = `Доступна версия ${update.version}`;
+        updateStatus = $t("settings.updateAvailable").replace("{version}", update.version);
         toast(updateStatus, "info");
       } else {
         pendingUpdate = null;
-        updateStatus = "Обновлений нет";
+        updateStatus = $t("settings.updateNone");
         toast(updateStatus, "success");
       }
     } catch (cause) {
@@ -297,22 +297,22 @@
           const current = $appInfo?.version ?? "0.1.0";
           updateStatus =
             tag && tag !== current
-              ? `В GitHub опубликован релиз ${tag}; текущая версия ${current}. Скачать можно на GitHub.`
-              : `Обновлений нет (последний релиз: ${tag || current}).`;
+              ? $t("settings.updatePublished")
+                  .replace("{tag}", tag)
+                  .replace("{current}", current)
+              : $t("settings.updateUpToDate").replace("{tag}", tag || current);
           pendingUpdate = null;
           fallbackChecked = true;
         } else {
-          updateStatus =
-            "Не удалось получить информацию о релизах GitHub. Проверьте интернет или прокси.";
+          updateStatus = $t("settings.updateNoReleaseInfo");
         }
       } catch {
-        updateStatus =
-          "Не удалось связаться с GitHub. Проверьте интернет или настройки прокси.";
+        updateStatus = $t("settings.updateNetwork");
       }
       if (fallbackChecked) {
         toast(updateStatus ?? "", "success");
       } else {
-        toast("Не удалось проверить обновления", "error", text);
+        toast($t("settings.updateFailed"), "error", text);
       }
     } finally {
       checkingUpdate = false;
@@ -322,13 +322,13 @@
   async function installUpdate() {
     if (!pendingUpdate) return;
     try {
-      updateStatus = "Загрузка и установка…";
+      updateStatus = $t("settings.updateDownloading");
       await pendingUpdate.downloadAndInstall();
-      updateStatus = "Обновление установлено. Перезапустите приложение.";
+      updateStatus = $t("settings.updateInstalled");
       toast(updateStatus, "success");
     } catch (cause) {
       updateStatus = String(cause);
-      toast("Не удалось установить обновление", "error", String(cause));
+      toast($t("settings.updateInstallFailed"), "error", String(cause));
     }
   }
 
@@ -814,11 +814,11 @@
       </div>
       <div class="toolbar" style="margin-top:12px">
         <button class="btn" type="button" onclick={checkUpdates} disabled={checkingUpdate}>
-          {checkingUpdate ? "Проверка…" : "Проверить обновления"}
+          {checkingUpdate ? $t("settings.checkingUpdates") : $t("settings.checkUpdates")}
         </button>
-        <button class="btn" type="button" onclick={openLogs}>Открыть логи</button>
+        <button class="btn" type="button" onclick={openLogs}>{$t("settings.openLogs")}</button>
         {#if pendingUpdate}
-          <button class="btn btn-primary" type="button" onclick={installUpdate}>Установить</button>
+          <button class="btn btn-primary" type="button" onclick={installUpdate}>{$t("settings.installUpdate")}</button>
         {/if}
       </div>
       {#if updateStatus}

@@ -278,23 +278,23 @@
             <button
               class="archive-chip"
               type="button"
-              title={`Папка архива: ${archivePath}`}
+              title={$t("topbar.archiveFolder").replace("{path}", archivePath)}
               onclick={openArchive}
             >
               <Icon name="folder" size={15} />
               <span class="archive-path">{archivePath}</span>
-              <span class="archive-open">Открыть</span>
+              <span class="archive-open">{$t("topbar.open")}</span>
             </button>
           {/if}
           {#if $activeRuns.length > 0}
             <span class="badge badge-running">{$activeRuns.length} {$t("status.running").toLowerCase()}</span>
           {/if}
-          <button class="btn btn-ghost btn-icon" type="button" title="Сменить тему" onclick={toggleTheme}>
+          <button class="btn btn-ghost btn-icon" type="button" title={$t("topbar.theme")} onclick={toggleTheme}>
             <Icon name={$theme === "dark" ? "sun" : "moon"} size={17} />
           </button>
           <select
             class="select lang-select"
-            title="Language"
+            title={$t("topbar.language")}
             value={$locale}
             onchange={(event) => changeLocale(event.currentTarget.value)}
           >
