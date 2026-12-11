@@ -1,0 +1,31 @@
+# Rust
+/target
+**/*.rs.bk
+*.pdb
+
+# Tauri / frontend
+node_modules/
+ui/dist/
+ui/.vite/
+src-tauri/gen/
+src-tauri/target/
+src-tauri/binaries/*
+!src-tauri/binaries/.gitkeep
+
+# Local data / archives / secrets
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+/archive/
+/testdata-local/
+*.log
+
+# IDE
+.idea/
+.vscode/
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db

@@ -1,0 +1,29 @@
+[package]
+name = "mailbackup-core"
+description = "Domain model, traits, policies and scheduling for MailBackup-Rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# Enables convenient error conversions for HTTP/URL-aware crates without
+# forcing reqwest on the pure domain consumers.
+http = ["dep:reqwest", "dep:url"]
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+reqwest = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync", "io-util"] }
+tokio-util.workspace = true
+url = { workspace = true, optional = true }
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,84 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mailbackup-core",
+    "crates/mailbackup-crypto",
+    "crates/mailbackup-storage",
+    "crates/mailbackup-protocols",
+    "crates/mailbackup-runtime",
+    "crates/mailbackup-cli",
+    "src-tauri",
+]
+default-members = [
+    "crates/mailbackup-core",
+    "crates/mailbackup-crypto",
+    "crates/mailbackup-storage",
+    "crates/mailbackup-protocols",
+    "crates/mailbackup-runtime",
+    "crates/mailbackup-cli",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.92"
+license = "MIT"
+repository = "https://github.com/mailbackup-rust/mailbackup-rust"
+
+[workspace.dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
+flate2 = "1.0"
+clap = { version = "4.5", features = ["derive", "env"] }
+directories = "6.0"
+encoding_rs = "0.8"
+futures-util = "0.3"
+hex = "0.4"
+imap = "2.4"
+imap-proto = "0.10"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "pool", "tokio1", "tokio1-rustls-tls", "hostname", "ring"] }
+mail-parser = "1.0"
+object_store = { version = "0.14", default-features = false, features = ["aws"] }
+native-tls = "0.2"
+percent-encoding = "2.3"
+quick-xml = "0.37"
+rand = "0.8"
+hmac = "0.12"
+rfd = "0.15"
+sys-locale = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip", "charset"] }
+rpassword = "7.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "chrono", "json"] }
+tempfile = "3.14"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io", "rt"] }
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+url = "2.5"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+wiremock = "0.6"
+zeroize = { version = "1.8", features = ["derive"] }
+chacha20poly1305 = { version = "0.10", features = ["std"] }
+
+tauri = { version = "2.13", features = [] }
+tauri-build = { version = "2.8", features = [] }
+tauri-plugin-autostart = "2.7"
+tauri-plugin-notification = "2.8"
+tauri-plugin-opener = "2.5"
+tauri-plugin-single-instance = "2.5"
+tauri-plugin-store = "2.5"
+tauri-plugin-updater = "2.14"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+panic = "abort"
+strip = true

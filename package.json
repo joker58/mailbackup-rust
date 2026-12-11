@@ -1,0 +1,18 @@
+{
+  "name": "mailbackup-rust",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Own your IMAP mail archive: plain .eml, .vcf and .ics backups for Gmail, Outlook, Mail.ru, Yandex, CalDAV, CardDAV and WebDAV",
+  "scripts": {
+    "ui:install": "npm --prefix ui install",
+    "ui:dev": "npm --prefix ui run dev",
+    "ui:build": "npm --prefix ui run build",
+    "ui:check": "npm --prefix ui run check",
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0"
+  }
+}

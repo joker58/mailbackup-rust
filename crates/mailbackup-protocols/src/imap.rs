@@ -1,0 +1,991 @@
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
+use async_trait::async_trait;
+use chrono::{DateTime, FixedOffset, Utc};
+use mail_parser::MessageParser;
+use native_tls::TlsConnector;
+use tokio::sync::{mpsc, Mutex};
+use tokio_util::sync::CancellationToken;
+
+use mailbackup_core::{
+    mail_path, Account, ArchiveEntry, BackupSource, CoreError, DataKind, EntryMeta, ImapConfig,
+    ProgressEvent, ProgressPhase, Provider, PutOutcome, RestoreOutcome, RestoreTarget, Result,
+    SearchDocument, SecretString, SyncContext, SyncReport, TlsMode,
+};
+
+type TlsSession = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
+
+#[derive(Debug)]
+enum ImapEvent {
+    Folder {
+        folder: String,
+        uid_validity: u32,
+        total: u32,
+    },
+    Seen {
+        ids: Vec<String>,
+    },
+    Flags {
+        remote_id: String,
+        flags: Vec<String>,
+    },
+    Message {
+        folder: String,
+        uid: u32,
+        uid_validity: u32,
+        flags: Vec<String>,
+        internal_date: Option<DateTime<FixedOffset>>,
+        raw: Vec<u8>,
+        subject: Option<String>,
+        message_id: Option<String>,
+        search: SearchDocument,
+    },
+    Done,
+}
+
+#[derive(Debug, Clone)]
+struct FetchedBody {
+    uid: u32,
+    flags: Vec<String>,
+    internal_date: Option<DateTime<FixedOffset>>,
+    raw: Vec<u8>,
+}
+
+pub struct ImapSource {
+    provider: Provider,
+    config: ImapConfig,
+    username: String,
+    email: String,
+    password: SecretString,
+}
+
+impl ImapSource {
+    pub fn new(account: &Account, password: SecretString) -> Self {
+        Self {
+            provider: account.provider,
+            config: account.imap.clone(),
+            username: account.imap_username().to_string(),
+            email: account.email.clone(),
+            password,
+        }
+    }
+}
+#[async_trait]
+impl BackupSource for ImapSource {
+    fn kind(&self) -> DataKind {
+        DataKind::Mail
+    }
+
+    async fn probe(&self) -> Result<()> {
+        let config = self.config.clone();
+        let username = self.username.clone();
+        let password = self.password.clone();
+        let provider = self.provider;
+        tokio::task::spawn_blocking(move || {
+            let mut session = connect_session(&config, &username, &password, provider)?;
+            session
+                .noop()
+                .map_err(|error| imap_error(error, provider, "Проверка соединения IMAP"))?;
+            session.logout().ok();
+            Ok(())
+        })
+        .await
+        .map_err(join_error)?
+    }
+
+    async fn sync(&self, ctx: SyncContext) -> Result<SyncReport> {
+        if !self.config.is_configured() {
+            return Err(CoreError::config(
+                "Не задан сервер IMAP. Укажите host и порт в настройках ящика.",
+            ));
+        }
+        let cursors = ctx.state.list_cursors(DataKind::Mail).await?;
+        let repair = parse_repair_ids(&ctx.repair_ids);
+        tracing::info!(
+            account = %self.email,
+            host = %self.config.host,
+            port = self.config.port,
+            security = ?self.config.security,
+            repair = ctx.repair_ids.len(),
+            "IMAP sync started"
+        );
+        let (tx, mut rx) = mpsc::channel::<ImapEvent>(32);
+        let cancel = ctx.cancel.clone();
+        let config = self.config.clone();
+        let username = self.username.clone();
+        let password = self.password.clone();
+        let provider = self.provider;
+        let email = self.email.clone();
+
+        let worker = tokio::task::spawn_blocking(move || {
+            match connect_session(&config, &username, &password, provider) {
+                Ok(session) => run_worker(session, provider, &cursors, &repair, tx, cancel),
+                Err(error) => Err(error),
+            }
+        });
+
+        let sink = ctx.sink.clone();
+        let progress = ctx.progress.clone();
+        let run_id = ctx.run_id.clone();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut report = SyncReport::default();
+        let mut completed = false;
+        let mut current_folder = String::new();
+
+        while let Some(event) = rx.recv().await {
+            if ctx.cancelled() {
+                break;
+            }
+            match event {
+                ImapEvent::Folder {
+                    folder,
+                    uid_validity,
+                    total,
+                } => {
+                    current_folder = folder.clone();
+                    progress.emit(
+                        ProgressEvent::new(&run_id, ProgressPhase::Scan)
+                            .account(ctx.account.id, &email)
+                            .kind(DataKind::Mail)
+                            .progress(0, Some(total as u64))
+                            .message(format!("Папка {folder} (UIDVALIDITY {uid_validity})")),
+                    );
+                }
+                ImapEvent::Seen { ids } => {
+                    report.seen += ids.len() as u64;
+                    seen.extend(ids);
+                }
+                ImapEvent::Flags { remote_id, flags } => {
+                    sink.update_flags(&remote_id, &flags).await?;
+                }
+                ImapEvent::Message {
+                    folder,
+                    uid,
+                    uid_validity,
+                    flags,
+                    internal_date,
+                    raw,
+                    subject,
+                    message_id,
+                    search,
+                } => {
+                    let remote_id = format!("{folder}/{uid}#{uid_validity}");
+                    let relative_path = mail_path(&folder, uid, subject.as_deref());
+                    let size = raw.len() as u64;
+                    let entry = ArchiveEntry {
+                        remote_id: remote_id.clone(),
+                        scope: folder.clone(),
+                        relative_path,
+                        revision: None,
+                        modified_at: internal_date.map(|date| date.with_timezone(&Utc)),
+                        size_bytes: Some(size),
+                        meta: EntryMeta {
+                            folder: Some(folder.clone()),
+                            uid: Some(uid),
+                            uid_validity: Some(uid_validity),
+                            flags: flags.clone(),
+                            subject,
+                            message_id,
+                            ..Default::default()
+                        },
+                        search,
+                    };
+                    match sink.put(entry, Box::pin(std::io::Cursor::new(raw))).await? {
+                        PutOutcome::Unchanged => report.skipped += 1,
+                        PutOutcome::Written | PutOutcome::Restored => report.written += 1,
+                    }
+                    report.bytes += size;
+                    let cursor = serde_json::json!({
+                        "uidvalidity": uid_validity,
+                        "last_uid": uid,
+                    });
+                    ctx.state
+                        .set_cursor(DataKind::Mail, &folder, &cursor)
+                        .await?;
+                    let processed = report.written + report.skipped;
+                    progress.emit(
+                        ProgressEvent::new(&run_id, ProgressPhase::Download)
+                            .account(ctx.account.id, &email)
+                            .kind(DataKind::Mail)
+                            .progress(processed, None)
+                            .message(format!("{current_folder}: UID {uid}")),
+                    );
+                }
+                ImapEvent::Done => {
+                    completed = true;
+                    break;
+                }
+            }
+        }
+        drop(rx);
+
+        let joined = worker.await.map_err(join_error)?;
+        joined?;
+        if ctx.cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        if completed {
+            report.missing = sink.mark_missing(&seen).await?;
+        }
+        tracing::info!(
+            account = %self.email,
+            seen = report.seen,
+            written = report.written,
+            skipped = report.skipped,
+            missing = report.missing,
+            "IMAP sync finished"
+        );
+        Ok(report)
+    }
+}
+
+fn join_error(error: tokio::task::JoinError) -> CoreError {
+    CoreError::internal(format!("IMAP worker: {error}"))
+}
+
+fn connect_session(
+    config: &ImapConfig,
+    username: &str,
+    password: &SecretString,
+    provider: Provider,
+) -> Result<TlsSession> {
+    if !config.is_configured() {
+        return Err(CoreError::config("Не задан сервер IMAP"));
+    }
+    if config.security == TlsMode::Plain {
+        return Err(CoreError::config(
+            "IMAP без шифрования не поддерживается. Используйте SSL/TLS (порт 993) или STARTTLS.",
+        ));
+    }
+    let tls = TlsConnector::builder()
+        .build()
+        .map_err(|error| CoreError::protocol("IMAP", format!("TLS: {error}")))?;
+    let address = (config.host.as_str(), config.port);
+    let client = match config.security {
+        TlsMode::Implicit => imap::connect(address, &config.host, &tls),
+        TlsMode::StartTls => imap::connect_starttls(address, &config.host, &tls),
+        TlsMode::Plain => unreachable!(),
+    }
+    .map_err(|error| imap_error(error, provider, "Подключение к IMAP"))?;
+    client
+        .login(username, password.expose())
+        .map_err(|(error, _)| {
+            tracing::error!(
+                provider = ?provider,
+                error = %error,
+                detail = %imap_error_detail(&error),
+                "IMAP login failed"
+            );
+            CoreError::protocol(
+                "IMAP",
+                format!(
+                    "Сервер отклонил логин или пароль: {error}. {}",
+                    CoreError::login_hint(provider)
+                ),
+            )
+        })
+}
+
+fn imap_error(error: imap::Error, provider: Provider, action: &str) -> CoreError {
+    let detail = imap_error_detail(&error);
+    tracing::error!(
+        action,
+        provider = ?provider,
+        error = %error,
+        detail = %detail,
+        "IMAP operation failed"
+    );
+    let hint = if matches!(&error, imap::Error::Parse(_)) {
+        "Сервер вернул нестандартный или неполный IMAP-ответ. Подробности с UID и типом \
+         ответа записаны в лог; приложение пытается загрузить проблемные письма по одному."
+    } else {
+        CoreError::login_hint(provider)
+    };
+    CoreError::protocol("IMAP", format!("{action}: {error}. {hint}"))
+}
+
+/// Best-effort, redacted diagnostic for the imap parser. We intentionally cut
+/// the debug representation before message data to avoid writing e-mail bodies
+/// to logs.
+fn imap_error_detail(error: &imap::Error) -> String {
+    use imap::error::ParseError;
+    let raw = match error {
+        imap::Error::Parse(ParseError::Unexpected(detail)) => detail.clone(),
+        imap::Error::Parse(ParseError::Invalid(bytes)) => {
+            String::from_utf8_lossy(bytes).to_string()
+        }
+        imap::Error::Parse(ParseError::DataNotUtf8(bytes, _)) => {
+            String::from_utf8_lossy(bytes).to_string()
+        }
+        imap::Error::Parse(ParseError::Authentication(detail, error)) => {
+            format!("{detail} {:?}", error)
+        }
+        other => other.to_string(),
+    };
+    let mut detail = raw.replace(['\r', '\n', '\t'], " ");
+    if let Some(position) = detail.find("Data(") {
+        detail.truncate(position);
+        detail.push_str("<literal omitted>");
+    }
+    detail.chars().take(600).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_fetch_skips_progress_status_lines() {
+        let raw = b"* OK [INPROGRESS (\"a16\" 296 969)] Processed 30% of the mailbox, ETA 1:56\r\n\
+                    * 1 FETCH (UID 291 FLAGS (\\Seen) INTERNALDATE \"01-Jan-2026 10:00:00 +0000\" BODY[] {5}\r\nhello)\r\n\
+                    * 2 FETCH (UID 292 BODY[] {3}\r\nabc)\r\n";
+        let fetches = parse_raw_fetches(raw);
+        assert_eq!(fetches.len(), 2);
+        assert_eq!(fetches[0].uid, Some(291));
+        assert_eq!(fetches[0].body.as_deref(), Some(b"hello".as_slice()));
+        assert_eq!(fetches[1].uid, Some(292));
+        assert_eq!(fetches[1].body.as_deref(), Some(b"abc".as_slice()));
+    }
+
+    #[test]
+    fn parse_error_detail_does_not_leak_literal_data() {
+        let error = imap::Error::Parse(imap::error::ParseError::Unexpected(
+            "Fetch { data: Data(Some(b\"private message body\")) }".into(),
+        ));
+        let detail = imap_error_detail(&error);
+        assert!(!detail.contains("private message body"));
+        assert!(detail.contains("<literal omitted>"));
+    }
+}
+
+const MAX_INDEX_BODY: usize = 1_000_000;
+
+fn search_document(message: &mail_parser::Message<'_>) -> SearchDocument {
+    let subject = message.subject().map(str::to_string);
+    let from = message.from().map(format_address_list);
+    let to = message.to().map(format_address_list);
+    let sent_at = message
+        .date()
+        .and_then(|date| chrono::DateTime::from_timestamp(date.to_timestamp(), 0));
+    let mut body = message
+        .text_bodies()
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string();
+    if body.is_empty() {
+        if let Some(preview) = message.body_preview(MAX_INDEX_BODY) {
+            body = preview.trim().to_string();
+        }
+    }
+    if body.len() > MAX_INDEX_BODY {
+        body.truncate(MAX_INDEX_BODY);
+        while !body.is_char_boundary(body.len()) {
+            body.pop();
+        }
+    }
+    SearchDocument {
+        subject,
+        from,
+        to,
+        sent_at,
+        body: (!body.is_empty()).then_some(body),
+        has_attachments: message.attachments().next().is_some(),
+    }
+}
+
+fn format_address_list(list: mail_parser::AddressList<'_>) -> String {
+    list.mailboxes()
+        .map(|mailbox| match (mailbox.name(), mailbox.address()) {
+            (Some(name), Some(address)) => format!("{name} <{address}>"),
+            (None, Some(address)) => address.to_string(),
+            (Some(name), None) => name.to_string(),
+            (None, None) => String::new(),
+        })
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn parse_flag(value: &str) -> imap::types::Flag<'static> {
+    use imap::types::Flag;
+    match value.to_ascii_lowercase().as_str() {
+        "\\seen" => Flag::Seen,
+        "\\answered" => Flag::Answered,
+        "\\flagged" => Flag::Flagged,
+        "\\deleted" => Flag::Deleted,
+        "\\draft" => Flag::Draft,
+        "\\recent" => Flag::Recent,
+        _ => Flag::Custom(Cow::Owned(value.to_string())),
+    }
+}
+
+fn parse_repair_ids(ids: &[String]) -> HashSet<(String, u32)> {
+    let mut result = HashSet::new();
+    for id in ids {
+        let without_generation = id.split('#').next().unwrap_or(id);
+        let Some((folder, uid)) = without_generation.rsplit_once('/') else {
+            continue;
+        };
+        if let Ok(uid) = uid.parse::<u32>() {
+            result.insert((folder.to_string(), uid));
+        }
+    }
+    result
+}
+
+fn cursor_for(
+    cursors: &HashMap<String, serde_json::Value>,
+    folder: &str,
+    uid_validity: u32,
+) -> u32 {
+    let Some(value) = cursors.get(folder) else {
+        return 0;
+    };
+    let stored_validity = value.get("uidvalidity").and_then(|v| v.as_u64());
+    if stored_validity != Some(uid_validity as u64) {
+        return 0;
+    }
+    value.get("last_uid").and_then(|v| v.as_u64()).unwrap_or(0) as u32
+}
+
+fn run_worker(
+    mut session: TlsSession,
+    provider: Provider,
+    cursors: &HashMap<String, serde_json::Value>,
+    repair: &HashSet<(String, u32)>,
+    tx: mpsc::Sender<ImapEvent>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let names = session
+        .list(None, Some("*"))
+        .map_err(|error| imap_error(error, provider, "Список папок"))?;
+    let mut folders: Vec<String> = names
+        .iter()
+        .filter(|name| {
+            !name
+                .attributes()
+                .iter()
+                .any(|attribute| matches!(attribute, imap::types::NameAttribute::NoSelect))
+        })
+        .map(|name| name.name().to_string())
+        .filter(|name| !name.is_empty())
+        .collect();
+    folders.sort();
+    folders.dedup();
+
+    let send = |event: ImapEvent| -> bool { tx.blocking_send(event).is_ok() };
+
+    for folder in folders {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        let mailbox = session
+            .select(&folder)
+            .map_err(|error| imap_error(error, provider, &format!("SELECT {folder}")))?;
+        let uid_validity = mailbox.uid_validity.unwrap_or(0);
+        let mut all: Vec<u32> = session
+            .uid_search("ALL")
+            .map_err(|error| imap_error(error, provider, &format!("UID SEARCH {folder}")))?
+            .into_iter()
+            .collect();
+        all.sort_unstable();
+
+        if !send(ImapEvent::Folder {
+            folder: folder.clone(),
+            uid_validity,
+            total: all.len() as u32,
+        }) {
+            return Ok(());
+        }
+
+        // Complete list of UIDs lets the sink mark messages deleted remotely.
+        for chunk in all.chunks(1000) {
+            let ids = chunk
+                .iter()
+                .map(|uid| format!("{folder}/{uid}#{uid_validity}"))
+                .collect();
+            if !send(ImapEvent::Seen { ids }) {
+                return Ok(());
+            }
+        }
+
+        let last_uid = cursor_for(cursors, &folder, uid_validity);
+        let repair_uids: HashSet<u32> = repair
+            .iter()
+            .filter(|(repair_folder, _)| repair_folder == &folder)
+            .map(|(_, uid)| *uid)
+            .collect();
+        let new_uids: Vec<u32> = all
+            .iter()
+            .copied()
+            .filter(|uid| *uid > last_uid || repair_uids.contains(uid))
+            .collect();
+        tracing::info!(
+            folder = %folder,
+            uid_validity,
+            total = all.len(),
+            last_uid,
+            new = new_uids.len(),
+            repair = repair_uids.len(),
+            "IMAP folder prepared"
+        );
+
+        // Flag-only refresh for messages that are already in the archive.
+        let old_uids: Vec<u32> = all
+            .iter()
+            .copied()
+            .filter(|uid| *uid <= last_uid && !repair_uids.contains(uid))
+            .collect();
+        for chunk in old_uids.chunks(500) {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            let set = join_uids(chunk);
+            let fetches = match raw_uid_fetch(&mut session, &set, "(UID FLAGS)") {
+                Ok(fetches) => fetches,
+                Err(error) => {
+                    tracing::warn!(
+                        folder = %folder,
+                        error = %error,
+                        detail = %imap_error_detail(&error),
+                        "IMAP: не удалось обновить флаги писем; пропускаю этот проход"
+                    );
+                    continue;
+                }
+            };
+            for fetch in fetches {
+                let Some(uid) = fetch.uid else { continue };
+                if !send(ImapEvent::Flags {
+                    remote_id: format!("{folder}/{uid}#{uid_validity}"),
+                    flags: fetch.flags,
+                }) {
+                    return Ok(());
+                }
+            }
+        }
+
+        for chunk in new_uids.chunks(10) {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            tracing::debug!(
+                folder = %folder,
+                uids = ?chunk,
+                "IMAP BODY batch fetch"
+            );
+            let messages = fetch_batch(&mut session, provider, &folder, chunk);
+            let fetched = messages.len();
+            for message in messages {
+                let FetchedBody {
+                    uid,
+                    flags,
+                    mut internal_date,
+                    raw,
+                } = message;
+                if internal_date.is_none() {
+                    internal_date = fetch_internal_date(&mut session, uid);
+                }
+                let parser = MessageParser::default();
+                let parsed = parser.parse(&raw);
+                let subject = parsed
+                    .as_ref()
+                    .and_then(|message| message.subject())
+                    .map(str::to_string);
+                let message_id = parsed
+                    .as_ref()
+                    .and_then(|message| message.message_id())
+                    .map(str::to_string);
+                let mut search = parsed.as_ref().map(search_document).unwrap_or_default();
+                if search.sent_at.is_none() {
+                    // Drafts often have no Date header; INTERNALDATE is the
+                    // server-side timestamp mail clients display.
+                    search.sent_at = internal_date.map(|date| date.with_timezone(&Utc));
+                }
+                tracing::debug!(
+                    folder = %folder,
+                    uid,
+                    bytes = raw.len(),
+                    "IMAP message body fetched"
+                );
+                if !send(ImapEvent::Message {
+                    folder: folder.clone(),
+                    uid,
+                    uid_validity,
+                    flags,
+                    internal_date,
+                    raw,
+                    subject,
+                    message_id,
+                    search,
+                }) {
+                    return Ok(());
+                }
+            }
+            if fetched < chunk.len() {
+                tracing::warn!(
+                    folder = %folder,
+                    requested = chunk.len(),
+                    fetched,
+                    "IMAP: часть писем не удалось прочитать и она пропущена; подробности выше"
+                );
+            }
+        }
+    }
+    send(ImapEvent::Done);
+    session.logout().ok();
+    Ok(())
+}
+
+fn join_uids(uids: &[u32]) -> String {
+    uids.iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+const BODY_QUERY: &str = "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])";
+const BODY_QUERY_NO_DATE: &str = "(UID FLAGS BODY.PEEK[])";
+const BODY_QUERY_MINIMAL: &str = "(UID BODY.PEEK[])";
+const BODY_QUERY_RFC822: &str = "(UID RFC822)";
+
+#[derive(Default)]
+struct RawFetch {
+    uid: Option<u32>,
+    flags: Vec<String>,
+    internal_date: Option<DateTime<FixedOffset>>,
+    body: Option<Vec<u8>>,
+}
+
+/// `imap::Session::uid_fetch` rejects any untagged response that is not a
+/// FETCH. Some servers send RFC-allowed progress updates such as
+/// `* OK [INPROGRESS ...]` while indexing a large mailbox. That made one
+/// harmless progress line abort a batch and every single-message retry.
+/// Use the raw command reader and skip all non-FETCH responses instead.
+fn raw_uid_fetch(
+    session: &mut TlsSession,
+    uid_set: &str,
+    query: &str,
+) -> std::result::Result<Vec<RawFetch>, imap::Error> {
+    let command = format!("UID FETCH {uid_set} {query}");
+    let bytes = session.run_command_and_read_response(command)?;
+    Ok(parse_raw_fetches(&bytes))
+}
+
+fn parse_raw_fetches(bytes: &[u8]) -> Vec<RawFetch> {
+    use imap_proto::{AttributeValue, Response};
+    let mut input: &[u8] = bytes;
+    let mut result = Vec::new();
+    while !input.is_empty() {
+        let Ok((rest, response)) = imap_proto::parse_response(input) else {
+            // Unknown extension/status line: skip it instead of aborting the
+            // whole FETCH. The next line may still contain a valid response.
+            if let Some(position) = input.windows(2).position(|window| window == b"\r\n") {
+                input = &input[position + 2..];
+                continue;
+            }
+            break;
+        };
+        input = rest;
+        let Response::Fetch(_, attributes) = response else {
+            continue;
+        };
+        let mut fetch = RawFetch::default();
+        for attribute in attributes {
+            match attribute {
+                AttributeValue::Uid(uid) => fetch.uid = Some(uid),
+                AttributeValue::Flags(flags) => {
+                    fetch.flags = flags.iter().map(|flag| flag.to_string()).collect();
+                }
+                AttributeValue::InternalDate(value) => {
+                    fetch.internal_date =
+                        DateTime::parse_from_str(value, "%d-%b-%Y %H:%M:%S %z").ok();
+                }
+                AttributeValue::BodySection {
+                    data: Some(data), ..
+                }
+                | AttributeValue::Rfc822(Some(data))
+                | AttributeValue::Rfc822Text(Some(data)) => {
+                    fetch.body = Some(data.to_vec());
+                }
+                _ => {}
+            }
+        }
+        result.push(fetch);
+    }
+    result
+}
+
+/// Fetches message bodies in a batch, but never lets one malformed server
+/// response abort the whole folder. On a parse error the batch is retried one
+/// UID at a time with progressively simpler FETCH attributes.
+fn fetch_batch(
+    session: &mut TlsSession,
+    provider: Provider,
+    folder: &str,
+    uids: &[u32],
+) -> Vec<FetchedBody> {
+    let set = join_uids(uids);
+    let mut found = HashSet::new();
+    let mut result = Vec::new();
+    match raw_uid_fetch(session, &set, BODY_QUERY) {
+        Ok(fetches) => {
+            for fetch in fetches {
+                let Some(uid) = fetch.uid else {
+                    tracing::warn!(folder = %folder, "IMAP FETCH response without UID; ignored");
+                    continue;
+                };
+                if let Some(body) = fetch.body {
+                    found.insert(uid);
+                    result.push(FetchedBody {
+                        uid,
+                        flags: fetch.flags,
+                        internal_date: fetch.internal_date,
+                        raw: body,
+                    });
+                } else {
+                    tracing::warn!(
+                        folder = %folder,
+                        uid,
+                        "IMAP FETCH response without body; retrying this UID individually"
+                    );
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                folder = %folder,
+                provider = ?provider,
+                uids = ?uids,
+                error = %error,
+                detail = %imap_error_detail(&error),
+                "IMAP BODY batch fetch failed; retrying messages one by one"
+            );
+        }
+    }
+
+    if result.len() == uids.len() {
+        result.sort_by_key(|message| message.uid);
+        return result;
+    }
+
+    for uid in uids {
+        if found.contains(uid) {
+            continue;
+        }
+        match fetch_one(session, provider, folder, *uid) {
+            Some(message) => {
+                found.insert(*uid);
+                result.push(message);
+            }
+            None => {
+                tracing::error!(
+                    folder = %folder,
+                    uid,
+                    "IMAP: не удалось прочитать письмо даже по одному; UID пропущен. \
+                     Повторный запуск начнётся с сохранённого курсора, поэтому проверьте UID в логе."
+                );
+            }
+        }
+    }
+    result.sort_by_key(|message| message.uid);
+    result
+}
+
+/// A separate, minimal FETCH used when a body response had no INTERNALDATE
+/// (for example after a fallback query). It is cheap and keeps Drafts sortable.
+fn fetch_internal_date(session: &mut TlsSession, uid: u32) -> Option<DateTime<FixedOffset>> {
+    let target = uid;
+    let uid = uid.to_string();
+    raw_uid_fetch(session, &uid, "(UID INTERNALDATE)")
+        .ok()?
+        .into_iter()
+        .find(|fetch| fetch.uid.is_none() || fetch.uid == Some(target))
+        .and_then(|fetch| fetch.internal_date)
+}
+
+fn fetch_one(
+    session: &mut TlsSession,
+    provider: Provider,
+    folder: &str,
+    uid: u32,
+) -> Option<FetchedBody> {
+    let uid_set = uid.to_string();
+    for query in [
+        BODY_QUERY,
+        BODY_QUERY_NO_DATE,
+        BODY_QUERY_MINIMAL,
+        BODY_QUERY_RFC822,
+    ] {
+        match raw_uid_fetch(session, &uid_set, query) {
+            Ok(fetches) => {
+                for fetch in fetches {
+                    if fetch.uid.is_some() && fetch.uid != Some(uid) {
+                        continue;
+                    }
+                    if let Some(body) = fetch.body {
+                        tracing::warn!(
+                            folder = %folder,
+                            uid,
+                            query,
+                            bytes = body.len(),
+                            "IMAP: письмо прочитано упрощённым FETCH после ошибки разбора"
+                        );
+                        return Some(FetchedBody {
+                            uid,
+                            flags: fetch.flags,
+                            internal_date: fetch.internal_date,
+                            raw: body,
+                        });
+                    }
+                }
+                tracing::warn!(
+                    folder = %folder,
+                    uid,
+                    query,
+                    "IMAP: сервер вернул FETCH без тела письма"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    folder = %folder,
+                    provider = ?provider,
+                    uid,
+                    query,
+                    error = %error,
+                    detail = %imap_error_detail(&error),
+                    "IMAP: упрощённый FETCH тоже не разобрался"
+                );
+            }
+        }
+    }
+    None
+}
+
+/// Restore target that APPENDs messages into IMAP folders. It reuses one
+/// connection for the whole job and searches by Message-ID to avoid duplicates.
+pub struct ImapRestoreTarget {
+    provider: Provider,
+    config: ImapConfig,
+    username: String,
+    password: SecretString,
+    session: Mutex<Option<TlsSession>>,
+}
+
+impl ImapRestoreTarget {
+    pub fn new(account: &Account, password: SecretString) -> Self {
+        Self {
+            provider: account.provider,
+            config: account.imap.clone(),
+            username: account.imap_username().to_string(),
+            password,
+            session: Mutex::new(None),
+        }
+    }
+
+    async fn with_session<F, R>(&self, action: F) -> Result<R>
+    where
+        F: FnOnce(&mut TlsSession) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+    {
+        let mut guard = self.session.lock().await;
+        if guard.is_none() {
+            let config = self.config.clone();
+            let username = self.username.clone();
+            let password = self.password.clone();
+            let provider = self.provider;
+            let session = tokio::task::spawn_blocking(move || {
+                connect_session(&config, &username, &password, provider)
+            })
+            .await
+            .map_err(join_error)??;
+            *guard = Some(session);
+        }
+        let mut session = guard
+            .take()
+            .ok_or_else(|| CoreError::internal("IMAP-сессия не создана"))?;
+        let (session, result) = tokio::task::spawn_blocking(move || {
+            let result = action(&mut session);
+            (session, result)
+        })
+        .await
+        .map_err(join_error)?;
+        if result.is_ok() {
+            *guard = Some(session);
+        }
+        result
+    }
+}
+
+#[async_trait]
+impl RestoreTarget for ImapRestoreTarget {
+    fn kind(&self) -> DataKind {
+        DataKind::Mail
+    }
+
+    async fn probe(&self) -> Result<()> {
+        let provider = self.provider;
+        self.with_session(move |session| {
+            session
+                .noop()
+                .map_err(|error| imap_error(error, provider, "Проверка IMAP"))
+        })
+        .await
+    }
+
+    async fn ensure_scope(&self, _scope: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn put(
+        &self,
+        item: &mailbackup_core::RestoreItem,
+        data: &[u8],
+    ) -> Result<RestoreOutcome> {
+        if item.kind != DataKind::Mail {
+            return Ok(RestoreOutcome::SkippedExists);
+        }
+        let folder = item.scope.clone();
+        let payload = data.to_vec();
+        let flags: Vec<imap::types::Flag<'static>> = item
+            .meta
+            .flags
+            .iter()
+            .filter(|flag| {
+                !flag.eq_ignore_ascii_case("\\*")
+                    && !flag.eq_ignore_ascii_case("\\Deleted")
+                    && !flag.eq_ignore_ascii_case("\\Recent")
+            })
+            .map(|flag| parse_flag(flag))
+            .collect();
+        let message_id = item.meta.message_id.clone();
+        let provider = self.provider;
+        self.with_session(move |session| {
+            // CREATE is idempotent for our purposes: "already exists" is fine.
+            let _ = session.create(&folder);
+            // UID SEARCH is only valid in selected state; APPEND itself does
+            // not require selection, but the duplicate check does.
+            session
+                .select(&folder)
+                .map_err(|error| imap_error(error, provider, "SELECT целевой папки"))?;
+            if let Some(message_id) = message_id {
+                let sanitized = message_id.replace('"', "").replace('\\', "");
+                if !sanitized.is_empty() {
+                    let query = format!("HEADER Message-ID \"{sanitized}\"");
+                    let found = session
+                        .uid_search(query)
+                        .map_err(|error| imap_error(error, provider, "Поиск Message-ID"))?;
+                    if !found.is_empty() {
+                        return Ok(RestoreOutcome::SkippedExists);
+                    }
+                }
+            }
+            session
+                .append_with_flags(&folder, &payload, &flags)
+                .map_err(|error| imap_error(error, provider, "APPEND письма"))?;
+            Ok(RestoreOutcome::Created)
+        })
+        .await
+    }
+}

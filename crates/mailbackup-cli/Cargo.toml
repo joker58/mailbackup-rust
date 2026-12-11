@@ -1,0 +1,24 @@
+[package]
+name = "mailbackup-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless CLI for MailBackup-Rust"
+
+[features]
+default = ["cli"]
+cli = []
+
+[[bin]]
+name = "mailbackup-cli"
+path = "src/main.rs"
+
+[dependencies]
+mailbackup-core = { path = "../mailbackup-core" }
+mailbackup-runtime = { path = "../mailbackup-runtime" }
+anyhow.workspace = true
+clap.workspace = true
+rpassword.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
