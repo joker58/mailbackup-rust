@@ -31,14 +31,8 @@ pub fn disk_space(path: &Path) -> std::io::Result<DiskSpace> {
         let mut available = 0_u64;
         let mut total = 0_u64;
         let mut free = 0_u64;
-        let ok = unsafe {
-            GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut available,
-                &mut total,
-                &mut free,
-            )
-        };
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, &mut free) };
         if ok == 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -54,8 +48,9 @@ pub fn disk_space(path: &Path) -> std::io::Result<DiskSpace> {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
 
-        let path = CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL"))?;
+        let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
         let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
         let result = unsafe { libc::statvfs(path.as_ptr(), &mut stat) };
         if result != 0 {
