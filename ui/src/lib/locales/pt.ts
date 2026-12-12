@@ -164,6 +164,7 @@ export const pt: Record<string, string> = {
   "settings.serviceStopped": "Parado",
   "settings.serviceNotInstalled": "Não instalado",
   "settings.serviceHint": "Executa sem sessão de desktop com uma conta dedicada. Requer direitos de administrador e armazenamento Encrypted file.",
+  "settings.servicePathsHint": "A instalação pela GUI usa as pastas atuais de dados e arquivo. Para uma pasta de servidor separada, use o script PowerShell com -SeedFrom.",
   "settings.serviceAccount": "Conta do serviço",
   "settings.servicePassword": "Palavra-passe da conta",
   "settings.serviceDataDir": "Pasta de dados",

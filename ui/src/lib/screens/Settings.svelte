@@ -680,13 +680,14 @@
         <div class="field-row">
           <div class="field">
             <label for="service-data">{$t("settings.serviceDataDir")}</label>
-            <input id="service-data" class="input" bind:value={serviceDataDir} />
+            <input id="service-data" class="input" bind:value={serviceDataDir} readonly />
           </div>
           <div class="field">
             <label for="service-archive">{$t("settings.serviceArchiveDir")}</label>
-            <input id="service-archive" class="input" bind:value={serviceArchiveDir} />
+            <input id="service-archive" class="input" bind:value={serviceArchiveDir} readonly />
           </div>
         </div>
+        <div class="hint" style="margin-top:6px">{$t("settings.servicePathsHint")}</div>
         <div class="toolbar" style="margin-top:12px">
           <button class="btn btn-primary" type="button" onclick={installService} disabled={serviceBusy}>
             {service?.installed ? $t("settings.serviceUpdate") : $t("settings.serviceInstall")}

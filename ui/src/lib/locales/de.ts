@@ -164,6 +164,7 @@ export const de: Record<string, string> = {
   "settings.serviceStopped": "Gestoppt",
   "settings.serviceNotInstalled": "Nicht installiert",
   "settings.serviceHint": "Läuft ohne angemeldeten Desktop unter einem eigenen Konto. Erfordert Administratorrechte und Encrypted file für Geheimnisse.",
+  "settings.servicePathsHint": "Die GUI installiert den Dienst mit den aktuellen Daten- und Archivverzeichnissen. Für ein separates Serververzeichnis das PowerShell-Skript mit -SeedFrom verwenden.",
   "settings.serviceAccount": "Dienstkonto",
   "settings.servicePassword": "Kontopasswort",
   "settings.serviceDataDir": "Datenverzeichnis",
