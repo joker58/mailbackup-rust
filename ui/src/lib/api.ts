@@ -61,13 +61,20 @@ export const api = {
   getSettings: () => guard(invoke<Settings>("get_settings")),
   getDiskSpace: () => guard(invoke<DiskSpace>("get_disk_space")),
   serviceStatus: () => guard(invoke<ServiceStatus>("service_status")),
-  serviceInstall: (account: string, password: string, dataDir: string, archiveDir: string) =>
+  serviceInstall: (
+    account: string,
+    password: string,
+    dataDir: string,
+    archiveDir: string,
+    virtualAccount: boolean
+  ) =>
     guard(
       invoke<ServiceOperation>("service_install", {
         account,
         password,
         dataDir,
-        archiveDir
+        archiveDir,
+        virtualAccount
       })
     ),
   serviceControl: (action: "start" | "stop" | "restart") =>

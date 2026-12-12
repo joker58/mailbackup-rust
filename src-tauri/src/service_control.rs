@@ -7,6 +7,7 @@ use tauri::State;
 use crate::state::DesktopState;
 
 const SERVICE_NAME: &str = "MailBackupService";
+const VIRTUAL_ACCOUNT: &str = "NT SERVICE\\MailBackupService";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -195,6 +196,7 @@ pub async fn service_install(
     password: String,
     data_dir: String,
     archive_dir: String,
+    virtual_account: bool,
 ) -> Result<ServiceOperation, String> {
     if !is_elevated() {
         return Err("Установка службы требует прав администратора. Запустите MailBackup-Rust от имени администратора.".into());
@@ -205,11 +207,15 @@ pub async fn service_install(
     })?;
     let data_dir = PathBuf::from(data_dir.trim());
     let archive_dir = PathBuf::from(archive_dir.trim());
-    let account = normalize_account(&account);
+    let account = if virtual_account {
+        VIRTUAL_ACCOUNT.to_string()
+    } else {
+        normalize_account(&account)
+    };
     if data_dir.as_os_str().is_empty() || archive_dir.as_os_str().is_empty() {
         return Err("Укажите каталог данных и каталог архива".into());
     }
-    if account.is_empty() || password.is_empty() {
+    if account.is_empty() || (!virtual_account && password.is_empty()) {
         return Err("Укажите учётную запись службы и пароль".into());
     }
     if !data_dir.join("mailbackup.db").exists() {
@@ -219,8 +225,6 @@ pub async fn service_install(
         ));
     }
     let _ = state;
-    grant(&data_dir, &account)?;
-    grant(&archive_dir, &account)?;
     let bin_path = format!(
         "\"{}\" --data-dir \"{}\"",
         exe.display(),
@@ -230,30 +234,51 @@ pub async fn service_install(
     if existing {
         let _ = sc(&["stop", SERVICE_NAME]);
         sc(&["config", SERVICE_NAME, "binPath=", &bin_path])?;
-        sc(&[
-            "config",
-            SERVICE_NAME,
-            "obj=",
-            &account,
-            "password=",
-            &password,
-        ])?;
+        if virtual_account {
+            sc(&["config", SERVICE_NAME, "obj=", VIRTUAL_ACCOUNT])?;
+        } else {
+            sc(&[
+                "config",
+                SERVICE_NAME,
+                "obj=",
+                &account,
+                "password=",
+                &password,
+            ])?;
+        }
         sc(&["config", SERVICE_NAME, "start=", "delayed-auto"])?;
     } else {
-        sc(&[
-            "create",
-            SERVICE_NAME,
-            "binPath=",
-            &bin_path,
-            "obj=",
-            &account,
-            "password=",
-            &password,
-            "start=",
-            "delayed-auto",
-            "DisplayName=",
-            "MailBackup-Rust Backup Service",
-        ])?;
+        // A virtual account is only resolvable after the service exists. Create
+        // the service as LocalSystem, then switch it to the VSA; for a normal
+        // account we can use the credentials directly.
+        if virtual_account {
+            sc(&[
+                "create",
+                SERVICE_NAME,
+                "binPath=",
+                &bin_path,
+                "start=",
+                "delayed-auto",
+                "DisplayName=",
+                "MailBackup-Rust Backup Service",
+            ])?;
+            sc(&["config", SERVICE_NAME, "obj=", VIRTUAL_ACCOUNT])?;
+        } else {
+            sc(&[
+                "create",
+                SERVICE_NAME,
+                "binPath=",
+                &bin_path,
+                "obj=",
+                &account,
+                "password=",
+                &password,
+                "start=",
+                "delayed-auto",
+                "DisplayName=",
+                "MailBackup-Rust Backup Service",
+            ])?;
+        }
         let _ = sc(&[
             "description",
             SERVICE_NAME,
@@ -268,6 +293,10 @@ pub async fn service_install(
             "restart/60000/restart/60000/restart/60000",
         ]);
     }
+    // The VSA SID exists only after the service has been created. Grant ACLs
+    // after SCM registration for both modes.
+    grant(&data_dir, &account)?;
+    grant(&archive_dir, &account)?;
     sc(&["start", SERVICE_NAME])?;
     let message = if existing {
         "Служба обновлена и запущена"

@@ -164,6 +164,8 @@ export const es: Record<string, string> = {
   "settings.serviceStopped": "Detenido",
   "settings.serviceNotInstalled": "No instalado",
   "settings.serviceHint": "Se ejecuta sin sesión de escritorio con una cuenta dedicada. Requiere permisos de administrador y almacenamiento Encrypted file.",
+  "settings.serviceVirtual": "Usar cuenta virtual de Windows (NT SERVICE\\MailBackupService)",
+  "settings.serviceVirtualHint": "El servicio se ejecuta como NT SERVICE\\MailBackupService: sin contraseña y sin sesión interactiva. Requiere Encrypted file y ACL en las carpetas de datos/archivo.",
   "settings.servicePathsHint": "La instalación desde la GUI usa las carpetas actuales de datos y archivo. Para una carpeta de servidor separada, use el script de PowerShell con -SeedFrom.",
   "settings.serviceAccount": "Cuenta del servicio",
   "settings.servicePassword": "Contraseña de la cuenta",

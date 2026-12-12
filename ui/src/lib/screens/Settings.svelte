@@ -44,6 +44,7 @@
   let service = $state<ServiceStatus | null>(null);
   let serviceAccount = $state("");
   let servicePassword = $state("");
+  let serviceVirtual = $state(true);
   let serviceDataDir = $state("");
   let serviceArchiveDir = $state("");
   let serviceBusy = $state(false);
@@ -109,7 +110,7 @@
   }
 
   async function installService() {
-    if (!serviceAccount.trim() || !servicePassword) {
+    if (!serviceVirtual && (!serviceAccount.trim() || !servicePassword)) {
       toast($t("settings.serviceCredentialsRequired"), "error");
       return;
     }
@@ -119,7 +120,8 @@
         serviceAccount,
         servicePassword,
         serviceDataDir,
-        serviceArchiveDir
+        serviceArchiveDir,
+        serviceVirtual
       );
       service = result.status;
       servicePassword = "";
@@ -661,22 +663,30 @@
         <div class="hint" style="margin-bottom:12px">
           {$t("settings.serviceHint")}
         </div>
-        <div class="field-row">
-          <div class="field">
-            <label for="service-account">{$t("settings.serviceAccount")}</label>
-            <input id="service-account" class="input" bind:value={serviceAccount} placeholder=".\MailBackupSvc" />
+        <label class="check" style="margin-bottom:12px">
+          <input type="checkbox" bind:checked={serviceVirtual} />
+          <span>{$t("settings.serviceVirtual")}</span>
+        </label>
+        {#if serviceVirtual}
+          <div class="hint" style="margin-bottom:12px">{$t("settings.serviceVirtualHint")}</div>
+        {:else}
+          <div class="field-row">
+            <div class="field">
+              <label for="service-account">{$t("settings.serviceAccount")}</label>
+              <input id="service-account" class="input" bind:value={serviceAccount} placeholder=".\MailBackupSvc" />
+            </div>
+            <div class="field">
+              <label for="service-password">{$t("settings.servicePassword")}</label>
+              <input
+                id="service-password"
+                class="input"
+                type="password"
+                autocomplete="new-password"
+                bind:value={servicePassword}
+              />
+            </div>
           </div>
-          <div class="field">
-            <label for="service-password">{$t("settings.servicePassword")}</label>
-            <input
-              id="service-password"
-              class="input"
-              type="password"
-              autocomplete="new-password"
-              bind:value={servicePassword}
-            />
-          </div>
-        </div>
+        {/if}
         <div class="field-row">
           <div class="field">
             <label for="service-data">{$t("settings.serviceDataDir")}</label>

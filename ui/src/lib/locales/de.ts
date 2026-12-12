@@ -164,6 +164,8 @@ export const de: Record<string, string> = {
   "settings.serviceStopped": "Gestoppt",
   "settings.serviceNotInstalled": "Nicht installiert",
   "settings.serviceHint": "Läuft ohne angemeldeten Desktop unter einem eigenen Konto. Erfordert Administratorrechte und Encrypted file für Geheimnisse.",
+  "settings.serviceVirtual": "Virtuelles Windows-Dienstkonto verwenden (NT SERVICE\\MailBackupService)",
+  "settings.serviceVirtualHint": "Der Dienst läuft als NT SERVICE\\MailBackupService: ohne Passwort und ohne interaktive Anmeldung. Erfordert Encrypted file und ACLs für Daten/Archiv.",
   "settings.servicePathsHint": "Die GUI installiert den Dienst mit den aktuellen Daten- und Archivverzeichnissen. Für ein separates Serververzeichnis das PowerShell-Skript mit -SeedFrom verwenden.",
   "settings.serviceAccount": "Dienstkonto",
   "settings.servicePassword": "Kontopasswort",
