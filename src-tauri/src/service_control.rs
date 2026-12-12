@@ -33,13 +33,50 @@ fn output(command: &mut Command) -> Result<String, String> {
             command.get_program().to_string_lossy()
         )
     })?;
-    let text = String::from_utf8_lossy(&result.stdout).to_string()
-        + &String::from_utf8_lossy(&result.stderr);
+    let text = decode_console(&result.stdout) + &decode_console(&result.stderr);
     if result.status.success() {
         Ok(text)
     } else {
         Err(text.trim().to_string())
     }
+}
+
+fn decode_console(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    #[cfg(windows)]
+    {
+        let (text, _, _) = encoding_rs::IBM866.decode(bytes);
+        return text.into_owned();
+    }
+    #[cfg(not(windows))]
+    {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+/// `icacls` does not resolve the cmd-style `.\user` alias. Convert it to the
+/// real local `COMPUTERNAME\user` form; leave domain and well-known accounts.
+fn normalize_account(account: &str) -> String {
+    let account = account.trim();
+    let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+    if let Some(user) = account.strip_prefix(".\\") {
+        if computer.is_empty() {
+            return user.to_string();
+        }
+        return format!("{computer}\\{user}");
+    }
+    if !account.contains('\\')
+        && !account.starts_with("NT AUTHORITY\\")
+        && !account.starts_with("NT SERVICE\\")
+    {
+        if computer.is_empty() {
+            return account.to_string();
+        }
+        return format!("{computer}\\{account}");
+    }
+    account.to_string()
 }
 
 fn sc(args: &[&str]) -> Result<String, String> {
@@ -137,7 +174,13 @@ fn grant(path: &Path, account: &str) -> Result<(), String> {
     let grant = format!("{account}:(OI)(CI)F");
     let mut command = Command::new("icacls.exe");
     command.arg(path).arg("/grant").arg(grant).arg("/T");
-    output(&mut command).map(|_| ())
+    output(&mut command).map(|_| ()).map_err(|error| {
+        format!(
+            "Не удалось выдать права на {} для {}: {error}",
+            path.display(),
+            account
+        )
+    })
 }
 
 #[tauri::command]
@@ -162,10 +205,11 @@ pub async fn service_install(
     })?;
     let data_dir = PathBuf::from(data_dir.trim());
     let archive_dir = PathBuf::from(archive_dir.trim());
+    let account = normalize_account(&account);
     if data_dir.as_os_str().is_empty() || archive_dir.as_os_str().is_empty() {
         return Err("Укажите каталог данных и каталог архива".into());
     }
-    if account.trim().is_empty() || password.is_empty() {
+    if account.is_empty() || password.is_empty() {
         return Err("Укажите учётную запись службы и пароль".into());
     }
     if !data_dir.join("mailbackup.db").exists() {
@@ -175,8 +219,8 @@ pub async fn service_install(
         ));
     }
     let _ = state;
-    grant(&data_dir, account.trim())?;
-    grant(&archive_dir, account.trim())?;
+    grant(&data_dir, &account)?;
+    grant(&archive_dir, &account)?;
     let bin_path = format!(
         "\"{}\" --data-dir \"{}\"",
         exe.display(),
@@ -190,7 +234,7 @@ pub async fn service_install(
             "config",
             SERVICE_NAME,
             "obj=",
-            account.trim(),
+            &account,
             "password=",
             &password,
         ])?;
@@ -202,7 +246,7 @@ pub async fn service_install(
             "binPath=",
             &bin_path,
             "obj=",
-            account.trim(),
+            &account,
             "password=",
             &password,
             "start=",
