@@ -9,8 +9,10 @@ the GUI, and starts a scheduled backup whenever `settings.schedule` is due.
 ## Requirements
 
 - Windows x64.
-- A dedicated local or domain account, for example `.\MailBackupSvc`.
-- The account must have **Log on as a service** (`SeServiceLogonRight`).
+- **Recommended:** the Windows virtual service account
+  `NT SERVICE\MailBackupService` (created by the GUI; no password).
+- Alternatively, a dedicated local or domain account with **Log on as a
+  service** (`SeServiceLogonRight`).
 - Data directory readable/writable by the service account.
 - Archive directory readable/writable by the service account.
 - Secret backend must be **Encrypted file**, not the interactive Windows
@@ -19,6 +21,23 @@ the GUI, and starts a scheduled backup whenever `settings.schedule` is due.
 
 Do not use `LocalSystem`: it has a separate profile and cannot read the user's
 data directory or Credential Manager.
+
+### Virtual service account
+
+The GUI defaults to the virtual account:
+
+```text
+NT SERVICE\MailBackupService
+```
+
+It has no password, cannot log on interactively, and is removed together with
+the service. The GUI creates the service, switches it to the VSA and only then
+grants ACLs (the VSA SID does not exist before the service is registered).
+
+The virtual account does **not** have a user profile or Credential Manager.
+Use `C:\ProgramData`-style directories and `Encrypted file` secrets, or grant
+ACLs to the VSA SID on the existing data/archive directories.
+
 
 ## 1. Prepare the account
 
