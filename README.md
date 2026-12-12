@@ -78,6 +78,8 @@ can be mirrored to S3-compatible storage.
 - Optional application password with startup and idle-time locking.
 - Scheduled backups with Windows Task Scheduler, systemd user timer, or an
   in-process scheduler.
+- **Windows server mode:** headless `mailbackup-service.exe` runs under a
+  dedicated account, independently of a logged-in desktop session.
 - SMTP notifications for successful or failed runs.
 - Native “Save as…” dialog for templates, messages and attachments, remembering
   the last folder.
@@ -165,6 +167,7 @@ link instead of failing.
 - [Archive format](docs/ARCHIVE_FORMAT.md)
 - [Database](docs/DATABASE.md)
 - [Testing](docs/TESTING.md)
+- [Windows server mode](docs/SERVER_MODE.md)
 - [Comparison with AmberChest](docs/COMPARISON.md)
 
 ## License
