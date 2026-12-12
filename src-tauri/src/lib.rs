@@ -1,6 +1,7 @@
 mod commands;
 mod events;
 mod platform;
+mod service_control;
 mod state;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -175,6 +176,10 @@ pub fn run() {
             commands::configure_app_lock,
             commands::verify_app_lock,
             commands::get_disk_space,
+            service_control::service_status,
+            service_control::service_install,
+            service_control::service_control,
+            service_control::service_uninstall,
             commands::start_backup,
             commands::stop_backup,
             commands::active_runs,

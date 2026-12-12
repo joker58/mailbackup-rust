@@ -11,7 +11,7 @@
     theme,
     toast
   } from "../stores";
-  import type { DataKind, RetentionRule, ScheduleMode, Settings } from "../types";
+  import type { DataKind, RetentionRule, ScheduleMode, ServiceStatus, Settings } from "../types";
   import { applyTheme } from "../theme";
   import Icon from "../components/Icon.svelte";
   import AccountSelect from "../components/AccountSelect.svelte";
@@ -41,6 +41,12 @@
   let lockPassword = $state("");
   let lockConfirm = $state("");
   let lockConfigured = $state(false);
+  let service = $state<ServiceStatus | null>(null);
+  let serviceAccount = $state("");
+  let servicePassword = $state("");
+  let serviceDataDir = $state("");
+  let serviceArchiveDir = $state("");
+  let serviceBusy = $state(false);
 
   const weekdays = [
     { value: 1, label: "Пн" },
@@ -69,6 +75,11 @@
       }
       rules = await api.listRetentionRules();
       lockConfigured = await api.appLockStatus();
+      serviceDataDir = $appInfo?.dataDir ?? loaded.archiveDir;
+      serviceArchiveDir = loaded.archiveDir;
+      if ($appInfo?.os === "windows") {
+        await refreshService();
+      }
       await refreshNextRun();
       try {
         const { isEnabled } = await import("@tauri-apps/plugin-autostart");
@@ -78,6 +89,72 @@
       }
     } catch (cause) {
       error = String(cause);
+    }
+  }
+
+  async function refreshService() {
+    try {
+      service = await api.serviceStatus();
+      if (service.account) serviceAccount = service.account;
+    } catch (cause) {
+      service = {
+        installed: false,
+        running: false,
+        state: "NOT_INSTALLED",
+        account: null,
+        binaryPath: null,
+        error: String(cause)
+      };
+    }
+  }
+
+  async function installService() {
+    if (!serviceAccount.trim() || !servicePassword) {
+      toast($t("settings.serviceCredentialsRequired"), "error");
+      return;
+    }
+    serviceBusy = true;
+    try {
+      const result = await api.serviceInstall(
+        serviceAccount,
+        servicePassword,
+        serviceDataDir,
+        serviceArchiveDir
+      );
+      service = result.status;
+      servicePassword = "";
+      toast(result.message, "success");
+    } catch (cause) {
+      toast($t("settings.serviceInstallFailed"), "error", String(cause));
+    } finally {
+      serviceBusy = false;
+    }
+  }
+
+  async function controlService(action: "start" | "stop" | "restart") {
+    serviceBusy = true;
+    try {
+      const result = await api.serviceControl(action);
+      service = result.status;
+      toast(result.message, "success");
+    } catch (cause) {
+      toast($t("settings.serviceControlFailed"), "error", String(cause));
+    } finally {
+      serviceBusy = false;
+    }
+  }
+
+  async function uninstallService() {
+    if (!confirm($t("settings.serviceUninstallConfirm"))) return;
+    serviceBusy = true;
+    try {
+      const result = await api.serviceUninstall();
+      service = result.status;
+      toast(result.message, "success");
+    } catch (cause) {
+      toast($t("settings.serviceControlFailed"), "error", String(cause));
+    } finally {
+      serviceBusy = false;
     }
   }
 
@@ -566,6 +643,76 @@
         {$t("settings.taskHintAdmin")}
       </div>
     </section>
+
+    {#if $appInfo?.os === "windows"}
+      <section class="card" style="grid-column:1/-1">
+        <h2 class="card-title">
+          <span>{$t("settings.serviceTitle")}</span>
+          {#if service}
+            <span class="badge {service.running ? "badge-success" : service.installed ? "badge-partial" : "badge-failed"}">
+              {service.running
+                ? $t("settings.serviceRunning")
+                : service.installed
+                  ? $t("settings.serviceStopped")
+                  : $t("settings.serviceNotInstalled")}
+            </span>
+          {/if}
+        </h2>
+        <div class="hint" style="margin-bottom:12px">
+          {$t("settings.serviceHint")}
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="service-account">{$t("settings.serviceAccount")}</label>
+            <input id="service-account" class="input" bind:value={serviceAccount} placeholder=".\MailBackupSvc" />
+          </div>
+          <div class="field">
+            <label for="service-password">{$t("settings.servicePassword")}</label>
+            <input
+              id="service-password"
+              class="input"
+              type="password"
+              autocomplete="new-password"
+              bind:value={servicePassword}
+            />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="service-data">{$t("settings.serviceDataDir")}</label>
+            <input id="service-data" class="input" bind:value={serviceDataDir} />
+          </div>
+          <div class="field">
+            <label for="service-archive">{$t("settings.serviceArchiveDir")}</label>
+            <input id="service-archive" class="input" bind:value={serviceArchiveDir} />
+          </div>
+        </div>
+        <div class="toolbar" style="margin-top:12px">
+          <button class="btn btn-primary" type="button" onclick={installService} disabled={serviceBusy}>
+            {service?.installed ? $t("settings.serviceUpdate") : $t("settings.serviceInstall")}
+          </button>
+          {#if service?.installed}
+            <button class="btn" type="button" onclick={() => controlService(service?.running ? "stop" : "start")} disabled={serviceBusy}>
+              {service.running ? $t("settings.serviceStop") : $t("settings.serviceStart")}
+            </button>
+            <button class="btn" type="button" onclick={() => controlService("restart")} disabled={serviceBusy}>
+              {$t("settings.serviceRestart")}
+            </button>
+            <button class="btn btn-danger" type="button" onclick={uninstallService} disabled={serviceBusy}>
+              {$t("settings.serviceUninstall")}
+            </button>
+          {/if}
+        </div>
+        {#if service?.account}
+          <div class="hint" style="margin-top:8px">
+            {$t("settings.serviceRunsAs").replace("{account}", service.account)}
+          </div>
+        {/if}
+        {#if service?.error && !service.installed}
+          <div class="hint" style="margin-top:6px">{$t("settings.serviceNotInstalled")}</div>
+        {/if}
+      </section>
+    {/if}
 
     <section class="card">
       <h2 class="card-title">{$t("settings.smtp")}</h2>

@@ -367,6 +367,20 @@ export interface DiskSpace {
   availableBytes: number;
 }
 
+export interface ServiceStatus {
+  installed: boolean;
+  running: boolean;
+  state: string;
+  account: string | null;
+  binaryPath: string | null;
+  error: string | null;
+}
+
+export interface ServiceOperation {
+  status: ServiceStatus;
+  message: string;
+}
+
 export interface TestResult {
   kind: DataKind;
   ok: boolean;

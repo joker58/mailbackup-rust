@@ -62,7 +62,25 @@ The archive path is stored in the database. If you move the archive, change it
 in the GUI before seeding and then run the service installer with the same
 `-ArchiveDir`.
 
-## 3. Install the service
+## 3. Install from the GUI
+
+The easiest path is **Settings → Windows service (server mode)**:
+
+1. Start MailBackup-Rust **as administrator** (the service commands use SCM and
+   `icacls`).
+2. Enter the dedicated account (for example `.\MailBackupSvc`) and its password.
+3. Confirm the data directory and the archive directory.
+4. Click **Install service**.
+5. Use **Start / Stop / Restart** and **Uninstall service** in the same card.
+
+The GUI grants ACLs to the two directories, creates `MailBackupService`, sets
+automatic start and restart-on-failure, and starts the service. The password is
+passed to Windows SCM and is not stored by the GUI.
+
+Use the script below instead when the data directory must be seeded or the
+account has to be prepared interactively.
+
+## 4. Install with the PowerShell script
 
 Build the service binary, then run the installer from an elevated PowerShell:
 
@@ -87,7 +105,7 @@ The script:
 The password is passed to `sc.exe` once and stored by Windows Service Control
 Manager, not by MailBackup-Rust.
 
-## 4. Verify
+## 5. Verify
 
 ```powershell
 sc.exe query MailBackupService
@@ -101,7 +119,7 @@ Check that:
 - the schedule is enabled in the copied settings;
 - a test schedule has produced a run.
 
-## 5. Remove
+## 6. Remove
 
 ```powershell
 .\scripts\uninstall-mailbackup-service.ps1

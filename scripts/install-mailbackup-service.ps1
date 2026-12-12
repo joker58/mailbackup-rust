@@ -79,7 +79,7 @@ if ($LASTEXITCODE -eq 0) {
 }
 
 $binPath = "`"$ServiceExe`" --data-dir `"$DataDir`""
-& sc.exe create $ServiceName "binPath= $binPath" "obj= $Account" "password= $Password" "start= auto" "DisplayName= MailBackup-Rust Backup Service"
+& sc.exe create $ServiceName "binPath= $binPath" "obj= $Account" "password= $Password" "start= delayed-auto" "DisplayName= MailBackup-Rust Backup Service"
 if ($LASTEXITCODE -ne 0) {
     throw "sc create failed. The account needs the 'Log on as a service' right and a valid password."
 }

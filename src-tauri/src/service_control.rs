@@ -1,0 +1,279 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::Serialize;
+use tauri::State;
+
+use crate::state::DesktopState;
+
+const SERVICE_NAME: &str = "MailBackupService";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceStatus {
+    pub installed: bool,
+    pub running: bool,
+    pub state: String,
+    pub account: Option<String>,
+    pub binary_path: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceOperation {
+    pub status: ServiceStatus,
+    pub message: String,
+}
+
+fn output(command: &mut Command) -> Result<String, String> {
+    let result = command.output().map_err(|error| {
+        format!(
+            "Не удалось запустить {}: {error}",
+            command.get_program().to_string_lossy()
+        )
+    })?;
+    let text = String::from_utf8_lossy(&result.stdout).to_string()
+        + &String::from_utf8_lossy(&result.stderr);
+    if result.status.success() {
+        Ok(text)
+    } else {
+        Err(text.trim().to_string())
+    }
+}
+
+fn sc(args: &[&str]) -> Result<String, String> {
+    let mut command = Command::new("sc.exe");
+    command.args(args);
+    output(&mut command)
+}
+
+fn is_elevated() -> bool {
+    Command::new("net.exe")
+        .args(["session"])
+        .output()
+        .map(|result| result.status.success())
+        .unwrap_or(false)
+}
+
+fn service_exe() -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "mailbackup-service.exe"
+    } else {
+        "mailbackup-service"
+    };
+    let mut candidates = Vec::new();
+    if let Ok(current) = std::env::current_exe() {
+        if let Some(parent) = current.parent() {
+            candidates.push(parent.join(name));
+            if let Ok(entries) = std::fs::read_dir(parent) {
+                for entry in entries.flatten() {
+                    let file_name = entry.file_name().to_string_lossy().to_string();
+                    if file_name.starts_with("mailbackup-service-") && file_name.ends_with(".exe") {
+                        candidates.push(entry.path());
+                    }
+                }
+            }
+        }
+    }
+    candidates.push(PathBuf::from("target/release").join(name));
+    candidates.push(PathBuf::from("src-tauri/binaries").join(name));
+    candidates.into_iter().find(|path| path.exists())
+}
+
+fn status() -> ServiceStatus {
+    match sc(&["query", SERVICE_NAME]) {
+        Ok(text) => {
+            let running = text.contains("RUNNING");
+            let state = text
+                .lines()
+                .find(|line| line.trim_start().starts_with("STATE"))
+                .map(|line| {
+                    line.split_whitespace()
+                        .last()
+                        .unwrap_or("UNKNOWN")
+                        .to_string()
+                })
+                .unwrap_or_else(|| {
+                    if running {
+                        "RUNNING".into()
+                    } else {
+                        "STOPPED".into()
+                    }
+                });
+            let config = sc(&["qc", SERVICE_NAME]).unwrap_or_default();
+            let account = config
+                .lines()
+                .find(|line| line.contains("SERVICE_START_NAME"))
+                .and_then(|line| line.split(':').nth(1))
+                .map(|value| value.trim().to_string());
+            let binary_path = config
+                .lines()
+                .find(|line| line.contains("BINARY_PATH_NAME"))
+                .and_then(|line| line.split(':').nth(1))
+                .map(|value| value.trim().to_string());
+            ServiceStatus {
+                installed: true,
+                running,
+                state,
+                account,
+                binary_path,
+                error: None,
+            }
+        }
+        Err(error) => ServiceStatus {
+            installed: false,
+            running: false,
+            state: "NOT_INSTALLED".into(),
+            account: None,
+            binary_path: None,
+            error: Some(error),
+        },
+    }
+}
+
+fn grant(path: &Path, account: &str) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let grant = format!("{account}:(OI)(CI)F");
+    let mut command = Command::new("icacls.exe");
+    command.arg(path).arg("/grant").arg(grant).arg("/T");
+    output(&mut command).map(|_| ())
+}
+
+#[tauri::command]
+pub async fn service_status() -> Result<ServiceStatus, String> {
+    Ok(status())
+}
+
+#[tauri::command]
+pub async fn service_install(
+    state: State<'_, DesktopState>,
+    account: String,
+    password: String,
+    data_dir: String,
+    archive_dir: String,
+) -> Result<ServiceOperation, String> {
+    if !is_elevated() {
+        return Err("Установка службы требует прав администратора. Запустите MailBackup-Rust от имени администратора.".into());
+    }
+    let exe = service_exe().ok_or_else(|| {
+        "Не найден mailbackup-service.exe рядом с приложением. Установите полную сборку 0.3.0+."
+            .to_string()
+    })?;
+    let data_dir = PathBuf::from(data_dir.trim());
+    let archive_dir = PathBuf::from(archive_dir.trim());
+    if data_dir.as_os_str().is_empty() || archive_dir.as_os_str().is_empty() {
+        return Err("Укажите каталог данных и каталог архива".into());
+    }
+    if account.trim().is_empty() || password.is_empty() {
+        return Err("Укажите учётную запись службы и пароль".into());
+    }
+    if !data_dir.join("mailbackup.db").exists() {
+        return Err(format!(
+            "В каталоге данных {} нет mailbackup.db. Укажите существующий каталог данных приложения.",
+            data_dir.display()
+        ));
+    }
+    let _ = state;
+    grant(&data_dir, account.trim())?;
+    grant(&archive_dir, account.trim())?;
+    let bin_path = format!(
+        "\"{}\" --data-dir \"{}\"",
+        exe.display(),
+        data_dir.display()
+    );
+    let existing = status().installed;
+    if existing {
+        let _ = sc(&["stop", SERVICE_NAME]);
+        sc(&["config", SERVICE_NAME, "binPath=", &bin_path])?;
+        sc(&[
+            "config",
+            SERVICE_NAME,
+            "obj=",
+            account.trim(),
+            "password=",
+            &password,
+        ])?;
+        sc(&["config", SERVICE_NAME, "start=", "delayed-auto"])?;
+    } else {
+        sc(&[
+            "create",
+            SERVICE_NAME,
+            "binPath=",
+            &bin_path,
+            "obj=",
+            account.trim(),
+            "password=",
+            &password,
+            "start=",
+            "delayed-auto",
+            "DisplayName=",
+            "MailBackup-Rust Backup Service",
+        ])?;
+        let _ = sc(&[
+            "description",
+            SERVICE_NAME,
+            "Headless MailBackup-Rust scheduler and backup service",
+        ]);
+        let _ = sc(&[
+            "failure",
+            SERVICE_NAME,
+            "reset=",
+            "86400",
+            "actions=",
+            "restart/60000/restart/60000/restart/60000",
+        ]);
+    }
+    sc(&["start", SERVICE_NAME])?;
+    let message = if existing {
+        "Служба обновлена и запущена"
+    } else {
+        "Служба установлена и запущена"
+    };
+    Ok(ServiceOperation {
+        status: status(),
+        message: message.into(),
+    })
+}
+
+#[tauri::command]
+pub async fn service_control(action: String) -> Result<ServiceOperation, String> {
+    if !is_elevated() {
+        return Err("Управление службой требует прав администратора".into());
+    }
+    let message = match action.as_str() {
+        "start" => {
+            sc(&["start", SERVICE_NAME])?;
+            "Служба запущена"
+        }
+        "stop" => {
+            sc(&["stop", SERVICE_NAME])?;
+            "Служба остановлена"
+        }
+        "restart" => {
+            let _ = sc(&["stop", SERVICE_NAME]);
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            sc(&["start", SERVICE_NAME])?;
+            "Служба перезапущена"
+        }
+        _ => return Err(format!("Неизвестное действие: {action}")),
+    };
+    Ok(ServiceOperation {
+        status: status(),
+        message: message.into(),
+    })
+}
+
+#[tauri::command]
+pub async fn service_uninstall() -> Result<ServiceOperation, String> {
+    if !is_elevated() {
+        return Err("Удаление службы требует прав администратора".into());
+    }
+    let _ = sc(&["stop", SERVICE_NAME]);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    sc(&["delete", SERVICE_NAME])?;
+    Ok(ServiceOperation {
+        status: status(),
+        message: "Служба удалена; данные и архив оставлены на диске".into(),
+    })
+}

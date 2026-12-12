@@ -20,6 +20,8 @@ import type {
   RunDetails,
   SecretKind,
   SecretPresence,
+  ServiceOperation,
+  ServiceStatus,
   Settings,
   Snapshot,
   TestResult,
@@ -58,6 +60,19 @@ export const api = {
   exportRestoreTemplate: () => guard(invoke<string>("export_restore_template")),
   getSettings: () => guard(invoke<Settings>("get_settings")),
   getDiskSpace: () => guard(invoke<DiskSpace>("get_disk_space")),
+  serviceStatus: () => guard(invoke<ServiceStatus>("service_status")),
+  serviceInstall: (account: string, password: string, dataDir: string, archiveDir: string) =>
+    guard(
+      invoke<ServiceOperation>("service_install", {
+        account,
+        password,
+        dataDir,
+        archiveDir
+      })
+    ),
+  serviceControl: (action: "start" | "stop" | "restart") =>
+    guard(invoke<ServiceOperation>("service_control", { action })),
+  serviceUninstall: () => guard(invoke<ServiceOperation>("service_uninstall")),
   saveSettings: (settings: Settings) =>
     guard(invoke<Settings>("save_settings", { settings })),
   appLockStatus: () => guard(invoke<boolean>("app_lock_status")),
