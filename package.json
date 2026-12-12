@@ -1,7 +1,7 @@
 {
   "name": "mailbackup-rust",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Own your IMAP mail archive: plain .eml, .vcf and .ics backups for Gmail, Outlook, Mail.ru, Yandex, CalDAV, CardDAV and WebDAV",
   "scripts": {
     "ui:install": "npm --prefix ui install",

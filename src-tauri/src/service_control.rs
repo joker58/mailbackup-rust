@@ -8,6 +8,19 @@ use crate::state::DesktopState;
 
 const SERVICE_NAME: &str = "MailBackupService";
 const VIRTUAL_ACCOUNT: &str = "NT SERVICE\\MailBackupService";
+/// GUI applications must not pop up a console window for helper processes.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,13 +94,13 @@ fn normalize_account(account: &str) -> String {
 }
 
 fn sc(args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new("sc.exe");
+    let mut command = command("sc.exe");
     command.args(args);
     output(&mut command)
 }
 
 fn is_elevated() -> bool {
-    Command::new("net.exe")
+    command("net.exe")
         .args(["session"])
         .output()
         .map(|result| result.status.success())
@@ -173,8 +186,13 @@ fn status() -> ServiceStatus {
 fn grant(path: &Path, account: &str) -> Result<(), String> {
     std::fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let grant = format!("{account}:(OI)(CI)F");
-    let mut command = Command::new("icacls.exe");
-    command.arg(path).arg("/grant").arg(grant).arg("/T");
+    let mut command = command("icacls.exe");
+    command
+        .arg(path)
+        .arg("/grant")
+        .arg(grant)
+        .arg("/Q")
+        .arg("/C");
     output(&mut command).map(|_| ()).map_err(|error| {
         format!(
             "Не удалось выдать права на {} для {}: {error}",
