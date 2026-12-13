@@ -138,7 +138,11 @@ fn run_loop(data_dir: PathBuf, stop: Arc<AtomicBool>) -> anyhow::Result<()> {
             if stop.load(Ordering::SeqCst) {
                 break;
             }
-            if Local::now() < next {
+            // A 30-second wake-up can end a few milliseconds before the due
+            // time and the next loop's next_occurrence() would then skip to
+            // tomorrow. A small tolerance makes the run happen even if the
+            // final check lands just before the exact second.
+            if (next - Local::now()).num_seconds() > 1 {
                 continue;
             }
             let accounts = service

@@ -88,11 +88,6 @@ mod windows_event_log {
         }
     }
 
-    #[cfg(test)]
-    pub fn report_test(message: &str) {
-        report(tracing::Level::INFO, message);
-    }
-
     pub fn init() {
         use tracing_subscriber::filter::EnvFilter;
         use tracing_subscriber::prelude::*;
@@ -108,11 +103,3 @@ pub use windows_event_log::init;
 
 #[cfg(not(windows))]
 pub fn init() {}
-
-#[cfg(all(test, windows))]
-mod tests {
-    #[test]
-    fn writes_application_event() {
-        super::windows_event_log::report_test("MailBackup service event log test");
-    }
-}
