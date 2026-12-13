@@ -981,7 +981,10 @@ pub enum SecretsBackend {
 
 impl Default for SecretsBackend {
     fn default() -> Self {
-        SecretsBackend::Auto
+        // A headless service cannot read the interactive user's OS keyring.
+        // The encrypted vault lives next to the database and works for both
+        // the GUI and MailBackupService under a dedicated account.
+        SecretsBackend::EncryptedFile
     }
 }
 
@@ -1205,7 +1208,7 @@ impl Default for Settings {
             s3: S3Config::default(),
             autostart: false,
             minimize_to_tray: false,
-            secrets_backend: SecretsBackend::Auto,
+            secrets_backend: SecretsBackend::EncryptedFile,
             lock_enabled: false,
             lock_timeout_minutes: 5,
         }

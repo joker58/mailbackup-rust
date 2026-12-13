@@ -156,5 +156,6 @@ Data, archive and the service account are left untouched.
   `sc.exe config MailBackupService password= ...`.
 - The archive path must be accessible to the service account. Grant ACLs after
   moving an archive.
-- The default `Auto` secret backend may fall back to the encrypted vault, but
-  to guarantee headless operation use `Encrypted file` explicitly.
+- The default secret backend is now `Encrypted file`. Existing installations
+  with `Auto` or `OS keyring` must switch to `Encrypted file` and re-save the
+  account passwords before running the service under a dedicated account.
