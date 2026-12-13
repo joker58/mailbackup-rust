@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- The service is optional and is created by the GUI, so all commands are
+         best-effort. Return="ignore" keeps a fresh install working when no
+         service exists yet. -->
+    <CustomAction
+      Id="StopMailBackupServiceInstall"
+      Directory="SystemFolder"
+      ExeCommand="net.exe stop MailBackupService"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+    <CustomAction
+      Id="StopMailBackupServiceUninstall"
+      Directory="SystemFolder"
+      ExeCommand="net.exe stop MailBackupService"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+    <CustomAction
+      Id="StartMailBackupService"
+      Directory="SystemFolder"
+      ExeCommand="net.exe start MailBackupService"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+    <CustomAction
+      Id="DeleteMailBackupService"
+      Directory="SystemFolder"
+      ExeCommand="sc.exe delete MailBackupService"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="StopMailBackupServiceInstall" Before="InstallFiles" />
+      <Custom Action="StopMailBackupServiceUninstall" Before="DeleteMailBackupService">REMOVE="ALL"</Custom>
+      <Custom Action="DeleteMailBackupService" Before="RemoveFiles">REMOVE="ALL"</Custom>
+      <Custom Action="StartMailBackupService" After="InstallFinalize">NOT REMOVE="ALL"</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>

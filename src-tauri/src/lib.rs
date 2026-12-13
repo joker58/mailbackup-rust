@@ -177,6 +177,8 @@ pub fn run() {
             commands::verify_app_lock,
             commands::get_disk_space,
             service_control::service_status,
+            service_control::is_elevated,
+            service_control::restart_elevated,
             service_control::service_install,
             service_control::service_control,
             service_control::service_uninstall,

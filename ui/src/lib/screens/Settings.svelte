@@ -48,6 +48,8 @@
   let serviceDataDir = $state("");
   let serviceArchiveDir = $state("");
   let serviceBusy = $state(false);
+  let serviceAction = $state("");
+  let admin = $state(true);
 
   const weekdays = [
     { value: 1, label: "Пн" },
@@ -61,6 +63,12 @@
 
   onMount(() => {
     void init();
+    const timer = setInterval(() => {
+      if ($appInfo?.os === "windows" && !serviceBusy) {
+        void refreshService();
+      }
+    }, 3000);
+    return () => clearInterval(timer);
   });
 
   async function init() {
@@ -79,6 +87,7 @@
       serviceDataDir = $appInfo?.dataDir ?? loaded.archiveDir;
       serviceArchiveDir = loaded.archiveDir;
       if ($appInfo?.os === "windows") {
+        admin = await api.isElevated();
         await refreshService();
       }
       await refreshNextRun();
@@ -115,6 +124,7 @@
       return;
     }
     serviceBusy = true;
+    serviceAction = "install";
     try {
       const result = await api.serviceInstall(
         serviceAccount,
@@ -130,11 +140,13 @@
       toast($t("settings.serviceInstallFailed"), "error", String(cause));
     } finally {
       serviceBusy = false;
+      serviceAction = "";
     }
   }
 
   async function controlService(action: "start" | "stop" | "restart") {
     serviceBusy = true;
+    serviceAction = action;
     try {
       const result = await api.serviceControl(action);
       service = result.status;
@@ -143,12 +155,14 @@
       toast($t("settings.serviceControlFailed"), "error", String(cause));
     } finally {
       serviceBusy = false;
+      serviceAction = "";
     }
   }
 
   async function uninstallService() {
     if (!confirm($t("settings.serviceUninstallConfirm"))) return;
     serviceBusy = true;
+    serviceAction = "uninstall";
     try {
       const result = await api.serviceUninstall();
       service = result.status;
@@ -157,6 +171,15 @@
       toast($t("settings.serviceControlFailed"), "error", String(cause));
     } finally {
       serviceBusy = false;
+      serviceAction = "";
+    }
+  }
+
+  async function restartAsAdmin() {
+    try {
+      await api.restartElevated();
+    } catch (cause) {
+      toast($t("settings.serviceControlFailed"), "error", String(cause));
     }
   }
 
@@ -579,6 +602,19 @@
           <span class="sub">{$t("settings.nextRun")}: {new Date(nextRun).toLocaleString()}</span>
         {/if}
       </h2>
+      <div class="next-run-box">
+        <div class="hint">{$t("settings.nextRun")}</div>
+        <div class="next-run-time">
+          {nextRun ? new Date(nextRun).toLocaleString() : $t("settings.nextRunOff")}
+        </div>
+        <div class="hint">
+          {draft.schedule.enabled
+            ? service?.running
+              ? $t("settings.nextRunByService")
+              : $t("settings.nextRunByApp")
+            : $t("settings.nextRunOffHint")}
+        </div>
+      </div>
       <label class="check" style="margin-bottom:12px">
         <input type="checkbox" bind:checked={draft.schedule.enabled} />
         <span>{$t("settings.scheduleEnabled")}</span>
@@ -663,6 +699,14 @@
         <div class="hint" style="margin-bottom:12px">
           {$t("settings.serviceHint")}
         </div>
+        {#if !admin}
+          <div class="warning" style="margin-bottom:12px">
+            <div>{$t("settings.serviceAdminRequired")}</div>
+            <button class="btn" type="button" onclick={restartAsAdmin} style="margin-top:8px">
+              {$t("settings.serviceRunAsAdmin")}
+            </button>
+          </div>
+        {/if}
         <label class="check" style="margin-bottom:12px">
           <input type="checkbox" bind:checked={serviceVirtual} />
           <span>{$t("settings.serviceVirtual")}</span>
@@ -700,17 +744,28 @@
         <div class="hint" style="margin-top:6px">{$t("settings.servicePathsHint")}</div>
         <div class="toolbar" style="margin-top:12px">
           <button class="btn btn-primary" type="button" onclick={installService} disabled={serviceBusy}>
-            {service?.installed ? $t("settings.serviceUpdate") : $t("settings.serviceInstall")}
+            {#if serviceBusy && serviceAction === "install"}
+              <span class="spinner" aria-hidden="true"></span>
+              {service?.installed ? $t("settings.serviceUpdating") : $t("settings.serviceInstalling")}
+            {:else}
+              {service?.installed ? $t("settings.serviceUpdate") : $t("settings.serviceInstall")}
+            {/if}
           </button>
           {#if service?.installed}
             <button class="btn" type="button" onclick={() => controlService(service?.running ? "stop" : "start")} disabled={serviceBusy}>
-              {service.running ? $t("settings.serviceStop") : $t("settings.serviceStart")}
+              {serviceBusy && (serviceAction === "start" || serviceAction === "stop")
+                ? serviceAction === "start"
+                  ? $t("settings.serviceStarting")
+                  : $t("settings.serviceStopping")
+                : service.running
+                  ? $t("settings.serviceStop")
+                  : $t("settings.serviceStart")}
             </button>
             <button class="btn" type="button" onclick={() => controlService("restart")} disabled={serviceBusy}>
-              {$t("settings.serviceRestart")}
+              {serviceBusy && serviceAction === "restart" ? $t("settings.serviceRestarting") : $t("settings.serviceRestart")}
             </button>
             <button class="btn btn-danger" type="button" onclick={uninstallService} disabled={serviceBusy}>
-              {$t("settings.serviceUninstall")}
+              {serviceBusy && serviceAction === "uninstall" ? $t("settings.serviceUninstalling") : $t("settings.serviceUninstall")}
             </button>
           {/if}
         </div>

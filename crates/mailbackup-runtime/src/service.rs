@@ -28,6 +28,7 @@ use crate::events::{ActiveRun, BusProgress, EventBus, ServiceEvent};
 use crate::notify::SmtpNotifier;
 use crate::os_schedule;
 use crate::paths::AppPaths;
+use crate::run_lock::RunLock;
 
 struct ActiveRunState {
     trigger: RunTrigger,
@@ -35,6 +36,7 @@ struct ActiveRunState {
     account_ids: Vec<AccountId>,
     emails: Vec<String>,
     token: CancellationToken,
+    _lock: Option<RunLock>,
 }
 
 pub(crate) struct RestoreState {
@@ -606,6 +608,19 @@ impl AppService {
         if all.is_empty() {
             return Err(CoreError::invalid("Нет ящиков для резервного копирования"));
         }
+        let run_lock = match RunLock::acquire(&self.paths.data_dir) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                return Err(CoreError::invalid(
+                    "Резервное копирование уже выполняется другим процессом (GUI или службой)",
+                ))
+            }
+            Err(error) => {
+                return Err(CoreError::invalid(format!(
+                    "Не удалось создать блокировку запуска: {error}"
+                )))
+            }
+        };
         let busy: HashSet<AccountId> = {
             let active = self.active_runs.lock().await;
             active
@@ -641,6 +656,7 @@ impl AppService {
                         .map(|account| account.email.clone())
                         .collect(),
                     token: token.clone(),
+                    _lock: Some(run_lock),
                 },
             );
         }

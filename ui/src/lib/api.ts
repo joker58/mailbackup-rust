@@ -61,6 +61,8 @@ export const api = {
   getSettings: () => guard(invoke<Settings>("get_settings")),
   getDiskSpace: () => guard(invoke<DiskSpace>("get_disk_space")),
   serviceStatus: () => guard(invoke<ServiceStatus>("service_status")),
+  isElevated: () => guard(invoke<boolean>("is_elevated")),
+  restartElevated: () => guard(invoke<void>("restart_elevated")),
   serviceInstall: (
     account: string,
     password: string,

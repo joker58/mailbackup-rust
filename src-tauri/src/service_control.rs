@@ -99,7 +99,7 @@ fn sc(args: &[&str]) -> Result<String, String> {
     output(&mut command)
 }
 
-fn is_elevated() -> bool {
+fn is_elevated_process() -> bool {
     command("net.exe")
         .args(["session"])
         .output()
@@ -132,26 +132,41 @@ fn service_exe() -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.exists())
 }
 
+fn state_from_query(text: &str) -> String {
+    text.lines()
+        .find(|line| line.trim_start().starts_with("STATE"))
+        .and_then(|line| line.split_whitespace().last())
+        .unwrap_or("UNKNOWN")
+        .to_string()
+}
+
+fn query_state() -> Option<String> {
+    sc(&["query", SERVICE_NAME])
+        .ok()
+        .map(|text| state_from_query(&text))
+}
+
+/// SCM reports STOP_PENDING/START_PENDING for a while. Poll until the requested
+/// terminal state is reached so the GUI never shows a stale RUNNING badge.
+fn wait_for_state(target: &str, timeout: std::time::Duration) -> Result<String, String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let state = query_state().unwrap_or_else(|| "STOPPED".into());
+        if state == target {
+            return Ok(state);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(state);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 fn status() -> ServiceStatus {
     match sc(&["query", SERVICE_NAME]) {
         Ok(text) => {
-            let running = text.contains("RUNNING");
-            let state = text
-                .lines()
-                .find(|line| line.trim_start().starts_with("STATE"))
-                .map(|line| {
-                    line.split_whitespace()
-                        .last()
-                        .unwrap_or("UNKNOWN")
-                        .to_string()
-                })
-                .unwrap_or_else(|| {
-                    if running {
-                        "RUNNING".into()
-                    } else {
-                        "STOPPED".into()
-                    }
-                });
+            let state = state_from_query(&text);
+            let running = state == "RUNNING";
             let config = sc(&["qc", SERVICE_NAME]).unwrap_or_default();
             let account = config
                 .lines()
@@ -208,6 +223,25 @@ pub async fn service_status() -> Result<ServiceStatus, String> {
 }
 
 #[tauri::command]
+pub async fn is_elevated() -> bool {
+    is_elevated_process()
+}
+
+/// UAC helper: restart the GUI elevated so the user does not have to find
+/// "Run as administrator" manually.
+#[tauri::command]
+pub async fn restart_elevated(app: tauri::AppHandle) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let quoted = exe.display().to_string().replace('\'', "''");
+    let script = format!("Start-Process -FilePath '{quoted}' -Verb RunAs");
+    let mut command = command("powershell.exe");
+    command.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
+    output(&mut command)?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn service_install(
     state: State<'_, DesktopState>,
     account: String,
@@ -216,7 +250,7 @@ pub async fn service_install(
     archive_dir: String,
     virtual_account: bool,
 ) -> Result<ServiceOperation, String> {
-    if !is_elevated() {
+    if !is_elevated_process() {
         return Err("Установка службы требует прав администратора. Запустите MailBackup-Rust от имени администратора.".into());
     }
     let exe = service_exe().ok_or_else(|| {
@@ -316,6 +350,7 @@ pub async fn service_install(
     grant(&data_dir, &account)?;
     grant(&archive_dir, &account)?;
     sc(&["start", SERVICE_NAME])?;
+    wait_for_state("RUNNING", std::time::Duration::from_secs(30))?;
     let message = if existing {
         "Служба обновлена и запущена"
     } else {
@@ -329,22 +364,25 @@ pub async fn service_install(
 
 #[tauri::command]
 pub async fn service_control(action: String) -> Result<ServiceOperation, String> {
-    if !is_elevated() {
+    if !is_elevated_process() {
         return Err("Управление службой требует прав администратора".into());
     }
     let message = match action.as_str() {
         "start" => {
             sc(&["start", SERVICE_NAME])?;
+            wait_for_state("RUNNING", std::time::Duration::from_secs(30))?;
             "Служба запущена"
         }
         "stop" => {
             sc(&["stop", SERVICE_NAME])?;
+            wait_for_state("STOPPED", std::time::Duration::from_secs(30))?;
             "Служба остановлена"
         }
         "restart" => {
             let _ = sc(&["stop", SERVICE_NAME]);
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            wait_for_state("STOPPED", std::time::Duration::from_secs(30))?;
             sc(&["start", SERVICE_NAME])?;
+            wait_for_state("RUNNING", std::time::Duration::from_secs(30))?;
             "Служба перезапущена"
         }
         _ => return Err(format!("Неизвестное действие: {action}")),
@@ -357,11 +395,11 @@ pub async fn service_control(action: String) -> Result<ServiceOperation, String>
 
 #[tauri::command]
 pub async fn service_uninstall() -> Result<ServiceOperation, String> {
-    if !is_elevated() {
+    if !is_elevated_process() {
         return Err("Удаление службы требует прав администратора".into());
     }
     let _ = sc(&["stop", SERVICE_NAME]);
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    wait_for_state("STOPPED", std::time::Duration::from_secs(30))?;
     sc(&["delete", SERVICE_NAME])?;
     Ok(ServiceOperation {
         status: status(),
