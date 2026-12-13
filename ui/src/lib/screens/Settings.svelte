@@ -446,14 +446,6 @@
     })
   );
 
-  async function openLogs() {
-    try {
-      await api.openLogsFolder();
-    } catch (cause) {
-      toast("Не удалось открыть папку логов", "error", String(cause));
-    }
-  }
-
   function modeLabel(mode: ScheduleMode): string {
     switch (mode) {
       case "daily":
@@ -1029,7 +1021,6 @@
         <button class="btn" type="button" onclick={checkUpdates} disabled={checkingUpdate}>
           {checkingUpdate ? $t("settings.checkingUpdates") : $t("settings.checkUpdates")}
         </button>
-        <button class="btn" type="button" onclick={openLogs}>{$t("settings.openLogs")}</button>
         {#if pendingUpdate}
           <button class="btn btn-primary" type="button" onclick={installUpdate}>{$t("settings.installUpdate")}</button>
         {/if}

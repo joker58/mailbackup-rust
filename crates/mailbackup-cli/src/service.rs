@@ -105,24 +105,41 @@ fn run_loop(data_dir: PathBuf, stop: Arc<AtomicBool>) -> anyhow::Result<()> {
             data_dir = %paths.data_dir.display(),
             "MailBackup service started"
         );
+        let mut announced_next = None;
 
         while !stop.load(Ordering::SeqCst) {
-            let settings = service.settings().await;
+            let settings = match service.reload_settings().await {
+                Ok(settings) => settings,
+                Err(error) => {
+                    tracing::error!(%error, "could not reload settings");
+                    service.settings().await
+                }
+            };
             let Some(next) =
                 mailbackup_core::schedule::next_occurrence(&settings.schedule, Local::now())
             else {
+                tracing::debug!("schedule is disabled; waiting");
                 sleep(Duration::from_secs(60)).await;
                 continue;
             };
+            if announced_next != Some(next) {
+                tracing::info!(next = %next, "next scheduled backup");
+                announced_next = Some(next);
+            }
             let wait = {
                 let seconds = (next - Local::now()).num_seconds();
                 Duration::from_secs(seconds.max(0) as u64)
             };
-            if !sleep_interruptible(wait, &stop).await {
+            // Re-read the schedule at least every 30 seconds so a change saved
+            // in the GUI takes effect without a service restart.
+            if !sleep_interruptible(wait.min(Duration::from_secs(30)), &stop).await {
                 break;
             }
             if stop.load(Ordering::SeqCst) {
                 break;
+            }
+            if Local::now() < next {
+                continue;
             }
             let accounts = service
                 .list_accounts()

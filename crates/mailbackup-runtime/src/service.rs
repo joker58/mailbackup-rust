@@ -151,6 +151,21 @@ impl AppService {
         self.settings.read().await.clone()
     }
 
+    /// Re-read persisted settings so a long-running service picks up schedule
+    /// changes made by the GUI without requiring a service restart.
+    pub async fn reload_settings(&self) -> Result<Settings> {
+        let stored = self.db.load_settings().await?;
+        let mut settings = stored.unwrap_or_default();
+        if settings.archive_dir.as_os_str().is_empty() {
+            settings.archive_dir = self.paths.default_archive_dir.clone();
+        }
+        if settings.max_parallel_accounts == 0 {
+            settings.max_parallel_accounts = 2;
+        }
+        *self.settings.write().await = settings.clone();
+        Ok(settings)
+    }
+
     pub async fn save_settings(self: &Arc<Self>, mut settings: Settings) -> Result<Settings> {
         if settings.archive_dir.as_os_str().is_empty() {
             settings.archive_dir = self.paths.default_archive_dir.clone();

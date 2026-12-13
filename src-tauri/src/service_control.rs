@@ -154,8 +154,16 @@ fn state_from_query(text: &str) -> String {
     // STATE : 4 RUNNING (1 stopped, 2 start pending, 3 stop pending,
     // 4 running, 5 continue pending, 6 pause pending, 7 paused).
     for line in text.lines() {
-        let Some((_, value)) = line.split_once(':') else { continue };
-        let Some(code) = value.split_whitespace().next().and_then(|v| v.parse::<u32>().ok()) else { continue };
+        let Some((_, value)) = line.split_once(':') else {
+            continue;
+        };
+        let Some(code) = value
+            .split_whitespace()
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+        else {
+            continue;
+        };
         if let Some(state) = match code {
             1 => Some("STOPPED"),
             2 => Some("START_PENDING"),
@@ -228,6 +236,22 @@ fn status() -> ServiceStatus {
             error: Some(error),
         },
     }
+}
+
+fn ensure_event_source() {
+    let mut command = command("reg.exe");
+    command.args([
+        "add",
+        r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\MailBackupService",
+        "/v",
+        "EventMessageFile",
+        "/t",
+        "REG_EXPAND_SZ",
+        "/d",
+        r"%SystemRoot%\System32\EventCreate.exe",
+        "/f",
+    ]);
+    let _ = output(&mut command);
 }
 
 fn grant(path: &Path, account: &str) -> Result<(), String> {
@@ -381,6 +405,7 @@ pub async fn service_install(
     // after SCM registration for both modes.
     grant(&data_dir, &account)?;
     grant(&archive_dir, &account)?;
+    ensure_event_source();
     sc(&["start", SERVICE_NAME])?;
     wait_for_state("RUNNING", std::time::Duration::from_secs(30))?;
     let message = if existing {
@@ -447,7 +472,8 @@ mod tests {
     fn parses_running_even_when_sc_field_is_localized() {
         let text = "SERVICE_NAME: MailBackupService\r\n        STATE              : 4  RUNNING\r\n";
         assert_eq!(state_from_query(text), "RUNNING");
-        let localized = "ИМЯ_СЛУЖБЫ: MailBackupService\r\n        СОСТОЯНИЕ          : 4  RUNNING\r\n";
+        let localized =
+            "ИМЯ_СЛУЖБЫ: MailBackupService\r\n        СОСТОЯНИЕ          : 4  RUNNING\r\n";
         assert_eq!(state_from_query(localized), "RUNNING");
     }
 }

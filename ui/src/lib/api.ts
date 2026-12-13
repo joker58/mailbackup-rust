@@ -162,7 +162,6 @@ export const api = {
     guard(invoke<RetentionRule>("save_retention_rule", { rule })),
   deleteRetentionRule: (id: number) => guard(invoke<void>("delete_retention_rule", { id })),
   openArchiveFolder: () => guard(invoke<string>("open_archive_folder")),
-  openLogsFolder: () => guard(invoke<string>("open_logs_folder")),
   shutdown: () => guard(invoke<void>("shutdown"))
 };
 

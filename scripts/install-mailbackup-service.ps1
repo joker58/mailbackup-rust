@@ -86,6 +86,7 @@ if ($LASTEXITCODE -ne 0) {
 
 & sc.exe description $ServiceName "Headless MailBackup-Rust scheduler and backup service" | Out-Null
 & sc.exe failure $ServiceName "reset= 86400" "actions= restart/60000/restart/60000/restart/60000" | Out-Null
+& reg.exe add "HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\MailBackupService" /v EventMessageFile /t REG_EXPAND_SZ /d "%SystemRoot%\System32\EventCreate.exe" /f | Out-Null
 & sc.exe start $ServiceName
 if ($LASTEXITCODE -ne 0) {
     throw "Service created but could not start. Check Event Viewer and the account's 'Log on as a service' right."

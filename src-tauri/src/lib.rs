@@ -111,13 +111,6 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    let _log_guard = mailbackup_runtime::init_logging(&paths.logs_dir, "info").ok();
-    tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
-        data_dir = %paths.data_dir.display(),
-        logs_dir = %paths.logs_dir.display(),
-        "MailBackup-Rust starting"
-    );
     let service = match tauri::async_runtime::block_on(AppService::open(paths)) {
         Ok(service) => service,
         Err(error) => {
@@ -218,7 +211,6 @@ pub fn run() {
             commands::delete_retention_rule,
             commands::save_export_file,
             commands::open_archive_folder,
-            commands::open_logs_folder,
             commands::shutdown,
         ]);
 

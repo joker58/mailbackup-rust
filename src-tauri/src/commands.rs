@@ -578,13 +578,6 @@ pub async fn open_archive_folder(state: State<'_, DesktopState>) -> Result<Strin
 }
 
 #[tauri::command]
-pub async fn open_logs_folder(state: State<'_, DesktopState>) -> Result<String, String> {
-    let dir = state.service.paths.logs_dir.clone();
-    crate::platform::open_folder(&dir)?;
-    Ok(dir.display().to_string())
-}
-
-#[tauri::command]
 pub async fn shutdown(state: State<'_, DesktopState>) -> Result<(), String> {
     state.service.clone().shutdown().await;
     Ok(())

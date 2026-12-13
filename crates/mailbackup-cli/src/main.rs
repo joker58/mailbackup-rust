@@ -28,9 +28,6 @@ struct Cli {
     json: bool,
 
     /// Уровень логирования (error, warn, info, debug, trace).
-    #[arg(long, global = true, default_value = "info")]
-    log_level: String,
-
     #[command(subcommand)]
     command: Command,
 }
@@ -250,7 +247,6 @@ async fn run() -> Result<()> {
         Some(dir) => AppPaths::for_data_dir(dir),
         None => AppPaths::discover().context("не удалось определить каталог данных")?,
     };
-    let _guard = mailbackup_runtime::init_logging(&paths.logs_dir, &cli.log_level).ok();
     let service = AppService::open(paths)
         .await
         .context("открытие приложения")?;
