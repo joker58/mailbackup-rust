@@ -168,7 +168,6 @@ link instead of failing.
 - [Database](docs/DATABASE.md)
 - [Testing](docs/TESTING.md)
 - [Windows server mode](docs/SERVER_MODE.md)
-- [Comparison with AmberChest](docs/COMPARISON.md)
 
 ## License
 
