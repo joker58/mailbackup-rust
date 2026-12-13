@@ -60,6 +60,7 @@ export const api = {
   exportRestoreTemplate: () => guard(invoke<string>("export_restore_template")),
   getSettings: () => guard(invoke<Settings>("get_settings")),
   getDiskSpace: () => guard(invoke<DiskSpace>("get_disk_space")),
+  exportDashboardXlsx: () => guard(invoke<string>("export_dashboard_xlsx")),
   serviceStatus: () => guard(invoke<ServiceStatus>("service_status")),
   isElevated: () => guard(invoke<boolean>("is_elevated")),
   restartElevated: () => guard(invoke<void>("restart_elevated")),

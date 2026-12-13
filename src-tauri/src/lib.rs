@@ -1,4 +1,5 @@
 mod commands;
+mod dashboard_export;
 mod events;
 mod platform;
 mod service_control;
@@ -176,6 +177,7 @@ pub fn run() {
             commands::configure_app_lock,
             commands::verify_app_lock,
             commands::get_disk_space,
+            commands::export_dashboard_xlsx,
             service_control::service_status,
             service_control::is_elevated,
             service_control::restart_elevated,

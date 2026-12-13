@@ -133,11 +133,43 @@ fn service_exe() -> Option<PathBuf> {
 }
 
 fn state_from_query(text: &str) -> String {
-    text.lines()
-        .find(|line| line.trim_start().starts_with("STATE"))
-        .and_then(|line| line.split_whitespace().last())
-        .unwrap_or("UNKNOWN")
-        .to_string()
+    // `sc.exe` localizes field names on some Windows languages. State names
+    // (RUNNING/STOPPED) remain stable, so locate the state token directly.
+    const STATES: [&str; 7] = [
+        "RUNNING",
+        "STOPPED",
+        "START_PENDING",
+        "STOP_PENDING",
+        "CONTINUE_PENDING",
+        "PAUSE_PENDING",
+        "PAUSED",
+    ];
+    for token in text.split_whitespace() {
+        let token = token.trim_matches(|c: char| c == ',' || c == ';');
+        if STATES.contains(&token) {
+            return token.to_string();
+        }
+    }
+    // Fallback for systems where even the state word is localized:
+    // STATE : 4 RUNNING (1 stopped, 2 start pending, 3 stop pending,
+    // 4 running, 5 continue pending, 6 pause pending, 7 paused).
+    for line in text.lines() {
+        let Some((_, value)) = line.split_once(':') else { continue };
+        let Some(code) = value.split_whitespace().next().and_then(|v| v.parse::<u32>().ok()) else { continue };
+        if let Some(state) = match code {
+            1 => Some("STOPPED"),
+            2 => Some("START_PENDING"),
+            3 => Some("STOP_PENDING"),
+            4 => Some("RUNNING"),
+            5 => Some("CONTINUE_PENDING"),
+            6 => Some("PAUSE_PENDING"),
+            7 => Some("PAUSED"),
+            _ => None,
+        } {
+            return state.to_string();
+        }
+    }
+    "UNKNOWN".to_string()
 }
 
 fn query_state() -> Option<String> {
@@ -405,4 +437,17 @@ pub async fn service_uninstall() -> Result<ServiceOperation, String> {
         status: status(),
         message: "Служба удалена; данные и архив оставлены на диске".into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_running_even_when_sc_field_is_localized() {
+        let text = "SERVICE_NAME: MailBackupService\r\n        STATE              : 4  RUNNING\r\n";
+        assert_eq!(state_from_query(text), "RUNNING");
+        let localized = "ИМЯ_СЛУЖБЫ: MailBackupService\r\n        СОСТОЯНИЕ          : 4  RUNNING\r\n";
+        assert_eq!(state_from_query(localized), "RUNNING");
+    }
 }

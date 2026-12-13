@@ -1,5 +1,6 @@
 use tauri::State;
 
+use chrono::Local;
 use mailbackup_core::{
     AccountDraft, AccountId, AccountView, AppInfo, ArchiveExport, ArchiveExportRequest,
     ArchiveFolderSummary, ArchiveMessageDetail, ArchiveQuery, ArchiveSearchPage, BackupRun,
@@ -8,6 +9,7 @@ use mailbackup_core::{
 };
 use mailbackup_runtime::{ActiveRun, AppService, ImportReport};
 
+use crate::dashboard_export::{write_xlsx, DashboardRow};
 use crate::state::DesktopState;
 
 fn error(error: impl ToString) -> String {
@@ -170,6 +172,49 @@ pub struct DiskSpace {
     pub total_bytes: u64,
     pub free_bytes: u64,
     pub available_bytes: u64,
+}
+
+#[tauri::command]
+pub async fn export_dashboard_xlsx(state: State<'_, DesktopState>) -> Result<String, String> {
+    let mut accounts = state.service.list_accounts().await.map_err(error)?;
+    accounts.sort_by(|left, right| left.account.email.cmp(&right.account.email));
+    let rows = accounts
+        .into_iter()
+        .map(|view| DashboardRow {
+            email: view.account.email,
+            messages: view.mail.count,
+            bytes: view.mail.bytes,
+            last_backup: view
+                .mail
+                .last_backup_at
+                .map(|value| {
+                    value
+                        .with_timezone(&Local)
+                        .format("%d.%m.%Y %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default(),
+            imap_host: view.account.imap.host,
+            imap_port: view.account.imap.port,
+            calendars: view.account.caldav.url,
+            contacts: view.account.carddav.url,
+            files: view.account.webdav.url,
+        })
+        .collect::<Vec<_>>();
+    let dir = std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .map(|path| path.join("Downloads"))
+        .unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&dir).map_err(error)?;
+    let path = dir.join(format!(
+        "MailBackup-Dashboard-{}.xlsx",
+        Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    let target = path.clone();
+    tokio::task::spawn_blocking(move || write_xlsx(&rows, &target))
+        .await
+        .map_err(error)??;
+    Ok(path.display().to_string())
 }
 
 #[tauri::command]

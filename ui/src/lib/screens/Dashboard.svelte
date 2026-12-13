@@ -23,6 +23,7 @@
   let error = $state<string | null>(null);
   let selected = $state<{ view: AccountView; kind: DataKind; status: AccountStatus } | null>(null);
   let busy = $state<string | null>(null);
+  let exporting = $state(false);
   let search = $state("");
   let disk = $state<DiskSpace | null>(null);
   type SortKey = "email" | "mailCount" | "mailBytes" | "lastBackup" | `kind:${DataKind}`;
@@ -107,6 +108,19 @@
     }
   }
 
+  async function exportExcel() {
+    if (exporting) return;
+    exporting = true;
+    try {
+      const path = await api.exportDashboardXlsx();
+      toast(`Excel: ${path}`, "success");
+    } catch (cause) {
+      toast($t("dashboard.exportFailed"), "error", String(cause));
+    } finally {
+      exporting = false;
+    }
+  }
+
   async function backupAll() {
     if (busy) return;
     busy = "all";
@@ -169,6 +183,9 @@
   <div class="page-actions">
     <button class="btn" type="button" onclick={load} disabled={loading}>
       <Icon name="refresh" size={15} /> {$t("common.refresh")}
+    </button>
+    <button class="btn" type="button" onclick={exportExcel} disabled={exporting || $accounts.length === 0}>
+      <Icon name="download" size={15} /> {exporting ? $t("dashboard.exporting") : $t("dashboard.exportExcel")}
     </button>
     <button class="btn btn-primary" type="button" onclick={backupAll} disabled={!!busy || $accounts.length === 0}>
       <Icon name="play" size={14} /> {$t("dashboard.backupAll")}
