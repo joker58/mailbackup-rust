@@ -248,6 +248,7 @@
 
   async function save() {
     if (!draft) return;
+    const previousSchedule = JSON.stringify($settings?.schedule ?? null);
     saving = true;
     error = null;
     try {
@@ -292,6 +293,12 @@
         }
       }
       await refreshNextRun();
+      if (previousSchedule !== JSON.stringify(saved.schedule)) {
+        const current = await api.serviceStatus();
+        if (current.running) {
+          await controlService("restart");
+        }
+      }
       toast($t("settings.saved"), "success");
     } catch (cause) {
       error = String(cause);
