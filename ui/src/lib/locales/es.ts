@@ -31,6 +31,7 @@ export const es: Record<string, string> = {
   "common.email": "Dirección de correo",
   "common.provider": "Proveedor",
   "common.enabled": "Activado",
+  "common.disabled": "Desactivado",
   "common.details": "Detalles",
   "common.seconds": "s",
   "dashboard.title": "Panel",

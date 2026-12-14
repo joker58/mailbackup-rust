@@ -235,7 +235,7 @@
           <tr>
             <td>
               <div class="email">{view.account.email}</div>
-              <div class="subtle">{view.account.displayName ?? (view.account.enabled ? "включён" : "выключен")}</div>
+              <div class="subtle">{view.account.displayName ?? $t(view.account.enabled ? "common.enabled" : "common.disabled")}</div>
             </td>
             <td><span class="badge">{view.account.provider}</span></td>
             <td><strong>{view.mail.count.toLocaleString()}</strong></td>

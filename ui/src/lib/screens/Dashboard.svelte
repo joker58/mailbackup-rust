@@ -365,7 +365,7 @@
                 <div>
                   <div class="email">{view.account.email}</div>
                   <div class="subtle">
-                    {view.account.provider} · {view.account.enabled ? "включён" : "выключен"}
+                    {view.account.provider} · {$t(view.account.enabled ? "common.enabled" : "common.disabled")}
                   </div>
                 </div>
               </div>
