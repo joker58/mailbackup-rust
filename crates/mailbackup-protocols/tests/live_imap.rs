@@ -34,6 +34,7 @@ async fn live_imap_login_and_noop() {
             port,
             security: TlsMode::Implicit,
             username: None,
+            auth: mailbackup_core::ImapAuth::Password,
         },
         webdav: provider.default_webdav(),
         files_mode: provider.default_files_mode(),

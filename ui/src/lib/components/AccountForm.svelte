@@ -1,7 +1,15 @@
 <script lang="ts">
-  import type { AccountDraft, AccountView, FilesMode, Provider, TlsMode } from "../types";
+  import type {
+    AccountDraft,
+    AccountView,
+    FilesMode,
+    ImapAuth,
+    Provider,
+    TlsMode
+  } from "../types";
   import { defaultCarddav, defaultCaldav, defaultImap, defaultWebdav, PROVIDERS } from "../types";
   import { api } from "../api";
+  import { t } from "../i18n";
   import { toast } from "../stores";
   import Modal from "./Modal.svelte";
 
@@ -25,6 +33,7 @@
   let imapPort = $state(993);
   let imapSecurity = $state<TlsMode>("implicit");
   let imapUsername = $state("");
+  let imapAuth = $state<ImapAuth>("password");
   let webdavUrl = $state("");
   let webdavUsername = $state("");
   let filesMode = $state<FilesMode>("web_dav");
@@ -35,11 +44,17 @@
   let contactsPassword = $state("");
   let calendarPassword = $state("");
   let saving = $state(false);
+  let oauthBusy = $state(false);
   let error = $state<string | null>(null);
 
   const isEdit = $derived(Boolean(account));
 
   const selectedPreset = $derived(PROVIDERS.find((item) => item.id === provider) ?? null);
+  const oauthConnected = $derived(
+    imapAuth === "oauth2" &&
+      Boolean(account?.secrets.mail) &&
+      account?.account.imap.auth === "oauth2"
+  );
 
   $effect(() => {
     if (!open) return;
@@ -55,6 +70,7 @@
     imapPort = value?.imap.port ?? 993;
     imapSecurity = value?.imap.security ?? "implicit";
     imapUsername = value?.imap.username ?? "";
+    imapAuth = value?.imap.auth ?? (selectedProvider === "gmail" ? "oauth2" : "password");
     webdavUrl = value?.webdav.url ?? defaultWebdav(selectedProvider).url;
     webdavUsername = value?.webdav.username ?? "";
     filesMode = value?.filesMode ?? "web_dav";
@@ -77,9 +93,51 @@
     imapHost = imap.host;
     imapPort = imap.port;
     imapSecurity = imap.security;
+    imapAuth = imap.auth;
     webdavUrl = defaultWebdav(next).url;
     caldavUrl = defaultCaldav(next).url;
     carddavUrl = defaultCarddav(next).url;
+  }
+
+  function buildDraft(): AccountDraft {
+    const oauth = imapAuth === "oauth2";
+    return {
+      email: email.trim(),
+      displayName: displayName.trim() || null,
+      provider,
+      enabled,
+      imap: {
+        host: imapHost.trim(),
+        port: Number(imapPort) || 993,
+        security: imapSecurity,
+        username: imapUsername.trim() || null,
+        auth: imapAuth
+      },
+      webdav: {
+        url: webdavUrl.trim(),
+        username: webdavUsername.trim() || null
+      },
+      filesMode,
+      caldav: { url: caldavUrl.trim() },
+      carddav: { url: carddavUrl.trim() },
+      secrets: isEdit
+        ? {}
+        : {
+            mail: oauth ? null : mailPassword || null,
+            files: filesPassword || null,
+            contacts: contactsPassword || null,
+            calendar: calendarPassword || null
+          }
+    };
+  }
+
+  async function connectGoogle(savedId: number) {
+    oauthBusy = true;
+    try {
+      await api.connectGmailOAuth(savedId);
+    } finally {
+      oauthBusy = false;
+    }
   }
 
   async function save() {
@@ -90,35 +148,36 @@
     }
     saving = true;
     try {
-      const draft: AccountDraft = {
-        email: email.trim(),
-        displayName: displayName.trim() || null,
-        provider,
-        enabled,
-        imap: {
-          host: imapHost.trim(),
-          port: Number(imapPort) || 993,
-          security: imapSecurity,
-          username: imapUsername.trim() || null
-        },
-        webdav: {
-          url: webdavUrl.trim(),
-          username: webdavUsername.trim() || null
-        },
-        filesMode,
-        caldav: { url: caldavUrl.trim() },
-        carddav: { url: carddavUrl.trim() },
-        secrets: isEdit
-          ? {}
-          : {
-              mail: mailPassword || null,
-              files: filesPassword || null,
-              contacts: contactsPassword || null,
-              calendar: calendarPassword || null
-            }
-      };
-      await api.saveAccount(draft);
-      toast(isEdit ? "Ящик обновлён" : "Ящик добавлен", "success");
+      const saved = await api.saveAccount(buildDraft());
+      const needsOAuth =
+        imapAuth === "oauth2" &&
+        (!account || !account.secrets.mail || account.account.imap.auth !== "oauth2");
+      if (needsOAuth) {
+        await connectGoogle(saved.account.id);
+        toast($t("accountForm.oauthSuccess"), "success");
+      } else {
+        toast(isEdit ? "Ящик обновлён" : "Ящик добавлен", "success");
+      }
+      onsaved();
+      onclose();
+    } catch (cause) {
+      error = String(cause);
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function connectGoogleNow() {
+    error = null;
+    if (!email.trim() || !email.includes("@")) {
+      error = "Укажите корректный адрес электронной почты";
+      return;
+    }
+    saving = true;
+    try {
+      const saved = await api.saveAccount(buildDraft());
+      await connectGoogle(saved.account.id);
+      toast($t("accountForm.oauthSuccess"), "success");
       onsaved();
       onclose();
     } catch (cause) {
@@ -196,6 +255,37 @@
       <input id="imap-username" class="input" bind:value={imapUsername} />
     </div>
   </div>
+  <div class="field-row">
+    <div class="field">
+      <label for="imap-auth">{$t("accountForm.imapAuth")}</label>
+      <select id="imap-auth" class="select" bind:value={imapAuth}>
+        <option value="password">{$t("accountForm.authPassword")}</option>
+        {#if provider === "gmail"}
+          <option value="oauth2">{$t("accountForm.authOAuth")}</option>
+        {/if}
+      </select>
+    </div>
+    {#if imapAuth === "oauth2"}
+      <div class="field">
+        <label for="google-oauth-button">Google</label>
+        <button
+          id="google-oauth-button"
+          class="btn"
+          type="button"
+          onclick={connectGoogleNow}
+          disabled={saving}
+        >
+          {oauthConnected ? $t("accountForm.oauthReconnect") : $t("accountForm.oauthConnect")}
+        </button>
+        <div class="hint">
+          {oauthConnected ? $t("accountForm.oauthConnected") : $t("accountForm.oauthNotConnected")}
+        </div>
+      </div>
+    {/if}
+  </div>
+  {#if imapAuth === "oauth2"}
+    <div class="hint" style="margin-bottom:12px">{$t("accountForm.oauthHint")}</div>
+  {/if}
 
   <h2 class="section-title" style="margin-top:6px">Файлы</h2>
   <div class="field-row">
@@ -247,8 +337,12 @@
     </div>
     <div class="field-row">
       <div class="field">
-        <label for="pw-mail">Пароль почты</label>
-        <input id="pw-mail" class="input" type="password" bind:value={mailPassword} autocomplete="new-password" />
+        {#if imapAuth === "oauth2"}
+          <div class="hint">{$t("accountForm.oauthNoPassword")}</div>
+        {:else}
+          <label for="pw-mail">Пароль почты</label>
+          <input id="pw-mail" class="input" type="password" bind:value={mailPassword} autocomplete="new-password" />
+        {/if}
       </div>
       <div class="field">
         <label for="pw-files">Пароль файлов</label>
@@ -274,7 +368,7 @@
   {#snippet footer()}
     <button class="btn" type="button" onclick={onclose} disabled={saving}>Отмена</button>
     <button class="btn btn-primary" type="button" onclick={save} disabled={saving}>
-      {saving ? "Сохранение…" : "Сохранить"}
+      {oauthBusy ? $t("accountForm.oauthWaiting") : saving ? "Сохранение…" : "Сохранить"}
     </button>
   {/snippet}
 </Modal>

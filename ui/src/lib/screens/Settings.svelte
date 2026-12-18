@@ -21,6 +21,8 @@
   let draft = $state<Settings | null>(null);
   let saving = $state(false);
   let smtpPassword = $state("");
+  let oauthSecret = $state("");
+  let oauthConfigured = $state(false);
   let s3Secret = $state("");
   let deletedDays = $state("");
   let nextRun = $state<string | null>(null);
@@ -84,6 +86,7 @@
       }
       rules = await api.listRetentionRules();
       lockConfigured = await api.appLockStatus();
+      oauthConfigured = await api.oauthClientSecretPresent();
       serviceDataDir = $appInfo?.dataDir ?? loaded.archiveDir;
       serviceArchiveDir = loaded.archiveDir;
       if ($appInfo?.os === "windows") {
@@ -336,6 +339,18 @@
       toast("Пароль SMTP сохранён в защищённом хранилище", "success");
     } catch (cause) {
       toast("Не удалось сохранить пароль SMTP", "error", String(cause));
+    }
+  }
+
+  async function saveOAuthSecret() {
+    if (!oauthSecret.trim()) return;
+    try {
+      await api.setOAuthClientSecret(oauthSecret.trim());
+      oauthConfigured = await api.oauthClientSecretPresent();
+      oauthSecret = "";
+      toast($t("settings.oauthSaved"), "success");
+    } catch (cause) {
+      toast($t("settings.oauthSecretFailed"), "error", String(cause));
     }
   }
 
@@ -778,6 +793,44 @@
         {/if}
       </section>
     {/if}
+
+    <section class="card">
+      <h2 class="card-title">{$t("settings.oauth")}</h2>
+      <div class="field">
+        <label for="oauth-client-id">{$t("settings.oauthClientId")}</label>
+        <input
+          id="oauth-client-id"
+          class="input"
+          bind:value={draft.oauthClientId}
+          placeholder="1234567890-abc.apps.googleusercontent.com"
+        />
+      </div>
+      <div class="secret-row">
+        <div class="field">
+          <label for="oauth-client-secret">{$t("settings.oauthClientSecret")}</label>
+          <input
+            id="oauth-client-secret"
+            class="input"
+            type="password"
+            bind:value={oauthSecret}
+            autocomplete="new-password"
+            placeholder={oauthConfigured ? "••••••••" : ""}
+          />
+        </div>
+        <button
+          class="btn"
+          type="button"
+          onclick={saveOAuthSecret}
+          disabled={!oauthSecret.trim()}
+        >
+          {$t("settings.oauthSaveSecret")}
+        </button>
+      </div>
+      <div class="hint">
+        {oauthConfigured ? $t("settings.oauthConfigured") : $t("settings.oauthNotConfigured")}
+      </div>
+      <div class="hint" style="margin-top:6px">{$t("settings.oauthHint")}</div>
+    </section>
 
     <section class="card">
       <h2 class="card-title">{$t("settings.smtp")}</h2>

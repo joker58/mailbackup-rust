@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     imap_port       INTEGER NOT NULL DEFAULT 993,
     imap_security   TEXT NOT NULL DEFAULT 'implicit',
     imap_username   TEXT,
+    imap_auth       TEXT NOT NULL DEFAULT 'password',
     webdav_url      TEXT NOT NULL DEFAULT '',
     webdav_username TEXT,
     files_mode      TEXT NOT NULL DEFAULT 'webdav',

@@ -213,6 +213,7 @@ impl Provider {
             port,
             security,
             username: None,
+            auth: ImapAuth::Password,
         }
     }
 
@@ -288,6 +289,19 @@ impl Default for FilesMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImapAuth {
+    Password,
+    OAuth2,
+}
+
+impl Default for ImapAuth {
+    fn default() -> Self {
+        ImapAuth::Password
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ImapConfig {
@@ -296,6 +310,11 @@ pub struct ImapConfig {
     pub security: TlsMode,
     /// Defaults to the account e-mail address when empty.
     pub username: Option<String>,
+    /// `password` stores an app password in the mail secret slot. `oauth2`
+    /// stores a refresh token there and exchanges it for an access token
+    /// before opening IMAP (currently Google/Gmail only).
+    #[serde(default)]
+    pub auth: ImapAuth,
 }
 
 impl Default for ImapConfig {
@@ -305,6 +324,7 @@ impl Default for ImapConfig {
             port: 993,
             security: TlsMode::Implicit,
             username: None,
+            auth: ImapAuth::Password,
         }
     }
 }
@@ -1177,6 +1197,10 @@ pub struct Settings {
     pub minimize_to_tray: bool,
     #[serde(default)]
     pub secrets_backend: SecretsBackend,
+    /// Public OAuth client ID (Google "Desktop app" client). The matching
+    /// client secret is kept in the secret store, never in SQLite.
+    #[serde(default)]
+    pub oauth_client_id: String,
     /// Require a local application password after startup and idle timeout.
     #[serde(default)]
     pub lock_enabled: bool,
@@ -1209,6 +1233,7 @@ impl Default for Settings {
             autostart: false,
             minimize_to_tray: false,
             secrets_backend: SecretsBackend::EncryptedFile,
+            oauth_client_id: String::new(),
             lock_enabled: false,
             lock_timeout_minutes: 5,
         }

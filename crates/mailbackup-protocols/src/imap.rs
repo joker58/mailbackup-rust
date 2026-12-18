@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
@@ -9,9 +10,9 @@ use tokio::sync::{mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 use mailbackup_core::{
-    mail_path, Account, ArchiveEntry, BackupSource, CoreError, DataKind, EntryMeta, ImapConfig,
-    ProgressEvent, ProgressPhase, Provider, PutOutcome, RestoreOutcome, RestoreTarget, Result,
-    SearchDocument, SecretString, SyncContext, SyncReport, TlsMode,
+    mail_path, Account, ArchiveEntry, BackupSource, CoreError, DataKind, EntryMeta, ImapAuth,
+    ImapConfig, ProgressEvent, ProgressPhase, Provider, PutOutcome, RestoreOutcome, RestoreTarget,
+    Result, SearchDocument, SecretString, SyncContext, SyncReport, TlsMode,
 };
 
 type TlsSession = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
@@ -268,23 +269,70 @@ fn connect_session(
         TlsMode::Plain => unreachable!(),
     }
     .map_err(|error| imap_error(error, provider, "Подключение к IMAP"))?;
-    client
-        .login(username, password.expose())
-        .map_err(|(error, _)| {
-            tracing::error!(
-                provider = ?provider,
-                error = %error,
-                detail = %imap_error_detail(&error),
-                "IMAP login failed"
-            );
-            CoreError::protocol(
-                "IMAP",
-                format!(
-                    "Сервер отклонил логин или пароль: {error}. {}",
-                    CoreError::login_hint(provider)
+    match config.auth {
+        ImapAuth::Password => client
+            .login(username, password.expose())
+            .map_err(|(error, _)| {
+                tracing::error!(
+                    provider = ?provider,
+                    error = %error,
+                    detail = %imap_error_detail(&error),
+                    "IMAP login failed"
+                );
+                CoreError::protocol(
+                    "IMAP",
+                    format!(
+                        "Сервер отклонил логин или пароль: {error}. {}",
+                        CoreError::login_hint(provider)
+                    ),
+                )
+            }),
+        ImapAuth::OAuth2 => {
+            let authenticator = XOAuth2Authenticator {
+                payload: format!(
+                    "user={username}\x01auth=Bearer {}\x01\x01",
+                    password.expose()
                 ),
-            )
-        })
+                responded: Cell::new(false),
+            };
+            client
+                .authenticate("XOAUTH2", &authenticator)
+                .map_err(|(error, _)| {
+                    tracing::error!(
+                        provider = ?provider,
+                        error = %error,
+                        detail = %imap_error_detail(&error),
+                        "IMAP XOAUTH2 authentication failed"
+                    );
+                    CoreError::protocol(
+                        "IMAP",
+                        format!(
+                            "Сервер отклонил OAuth-токен: {error}. Выполните повторный вход через Google в настройках ящика."
+                        ),
+                    )
+                })
+        }
+    }
+}
+
+/// SASL XOAUTH2 authenticator for the `imap` crate. The server sends an empty
+/// challenge first; after an error challenge we must answer with an empty
+/// response so the server can terminate the authentication exchange.
+struct XOAuth2Authenticator {
+    payload: String,
+    responded: Cell<bool>,
+}
+
+impl imap::Authenticator for XOAuth2Authenticator {
+    type Response = Vec<u8>;
+
+    fn process(&self, _challenge: &[u8]) -> Self::Response {
+        if self.responded.replace(true) {
+            Vec::new()
+        } else {
+            self.payload.as_bytes().to_vec()
+        }
+    }
 }
 
 fn imap_error(error: imap::Error, provider: Provider, action: &str) -> CoreError {
@@ -346,6 +394,21 @@ mod tests {
         assert_eq!(fetches[0].body.as_deref(), Some(b"hello".as_slice()));
         assert_eq!(fetches[1].uid, Some(292));
         assert_eq!(fetches[1].body.as_deref(), Some(b"abc".as_slice()));
+    }
+
+    #[test]
+    fn xoauth2_authenticator_sends_payload_once() {
+        let authenticator = XOAuth2Authenticator {
+            payload: "user=user@example.com\x01auth=Bearer token\x01\x01".into(),
+            responded: Cell::new(false),
+        };
+        // First server challenge: send the XOAUTH2 payload.
+        assert_eq!(
+            imap::Authenticator::process(&authenticator, b""),
+            b"user=user@example.com\x01auth=Bearer token\x01\x01".to_vec()
+        );
+        // Error challenge: answer empty so the server can end the exchange.
+        assert!(imap::Authenticator::process(&authenticator, b"error").is_empty());
     }
 
     #[test]

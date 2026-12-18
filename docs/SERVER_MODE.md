@@ -18,6 +18,9 @@ the GUI, and starts a scheduled backup whenever `settings.schedule` is due.
 - Secret backend must be **Encrypted file**, not the interactive Windows
   Credential Manager. The encrypted vault key is a file inside the data
   directory, so it can be read by the service account after ACL grant.
+- Gmail OAuth 2.0 accounts must be authorized once in the GUI using the same
+  data directory. The service then refreshes access tokens from the stored
+  refresh token and client secret; see [OAUTH_GMAIL.md](OAUTH_GMAIL.md).
 
 Do not use `LocalSystem`: it has a separate profile and cannot read the user's
 data directory or Credential Manager.

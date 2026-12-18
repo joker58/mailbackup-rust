@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use mailbackup_core::{
     next_occurrence, Account, AccountDraft, AccountId, AccountStatus, AccountView, AppInfo,
-    BackupSink, BackupSource, CoreError, DataKind, ItemStatus, KindState, Provider, Result,
-    RetentionRule, RunDetails, RunStats, RunStatus, RunTrigger, ScheduleSpec, SecretInput,
+    BackupSink, BackupSource, CoreError, DataKind, ImapAuth, ItemStatus, KindState, Provider,
+    Result, RetentionRule, RunDetails, RunStats, RunStatus, RunTrigger, ScheduleSpec, SecretInput,
     SecretKey, SecretKind, SecretPresence, SecretString, Settings, Snapshot, SyncContext,
     TestResult, TlsMode,
 };
@@ -473,10 +473,15 @@ impl AppService {
         for kind in kinds {
             let secret = self.secret(account_id, kind.secret_kind()).await?;
             let Some(secret) = secret else {
+                let message = if kind == DataKind::Mail && account.imap.auth == ImapAuth::OAuth2 {
+                    "Вход через Google OAuth не выполнен. Откройте «Ящики» и нажмите «Войти через Google»."
+                } else {
+                    "Пароль приложения не задан"
+                };
                 results.push(TestResult {
                     kind,
                     ok: false,
-                    error: Some("Пароль приложения не задан".into()),
+                    error: Some(message.into()),
                 });
                 continue;
             };
@@ -488,7 +493,7 @@ impl AppService {
                 });
                 continue;
             }
-            match self.build_source(&account, kind, secret) {
+            match self.build_source(&account, kind, secret).await {
                 Ok(source) => match source.probe().await {
                     Ok(()) => results.push(TestResult {
                         kind,
@@ -899,10 +904,15 @@ impl AppService {
                 let should_warn = (kind == DataKind::Mail && kind_configured(&account, kind))
                     || previous_success.contains(&kind);
                 if should_warn {
-                    let message = format!(
-                        "{}: не задан пароль приложения. Введите его в разделе «Ящики».",
-                        kind_title(kind)
-                    );
+                    let message = if kind == DataKind::Mail && account.imap.auth == ImapAuth::OAuth2
+                    {
+                        "Почта: вход через Google OAuth не выполнен. Откройте «Ящики» и нажмите «Войти через Google».".to_string()
+                    } else {
+                        format!(
+                            "{}: не задан пароль приложения. Введите его в разделе «Ящики».",
+                            kind_title(kind)
+                        )
+                    };
                     self.db
                         .set_kind_status(
                             account.id,
@@ -950,7 +960,7 @@ impl AppService {
                 self.publish_error(run_id, &account, kind, &message);
                 continue;
             }
-            let source = match self.build_source(&account, kind, secret) {
+            let source = match self.build_source(&account, kind, secret).await {
                 Ok(source) => source,
                 Err(error) => {
                     self.db
@@ -1159,14 +1169,21 @@ impl AppService {
         });
     }
 
-    fn build_source(
+    async fn build_source(
         &self,
         account: &Account,
         kind: DataKind,
         secret: SecretString,
     ) -> Result<Arc<dyn BackupSource>> {
         match kind {
-            DataKind::Mail => Ok(Arc::new(ImapSource::new(account, secret))),
+            DataKind::Mail => {
+                let credential = if account.imap.auth == ImapAuth::OAuth2 {
+                    self.oauth_mail_credential(secret.expose()).await?
+                } else {
+                    secret
+                };
+                Ok(Arc::new(ImapSource::new(account, credential)))
+            }
             DataKind::Files => match account.files_mode {
                 mailbackup_core::FilesMode::WebDav => {
                     Ok(Arc::new(WebDavSource::new(account, secret)?))
@@ -1298,6 +1315,132 @@ impl AppService {
         self.set_secret(0, SecretKind::S3, password)
             .await
             .map(|_| ())
+    }
+
+    // ------------------------------------------------------------------
+    // Google OAuth 2.0 (Gmail IMAP)
+    // ------------------------------------------------------------------
+
+    pub async fn oauth_client_secret_present(&self) -> bool {
+        self.secrets
+            .contains(&SecretKey::new(0, SecretKind::OAuthClient))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// Stores the Google "Desktop app" OAuth client secret in the global
+    /// secret slot. It is never written to SQLite or returned to the UI.
+    pub async fn set_oauth_client_secret(&self, secret: Option<String>) -> Result<()> {
+        let key = SecretKey::new(0, SecretKind::OAuthClient);
+        match secret.map(|value| value.trim().to_string()) {
+            Some(value) if !value.is_empty() => {
+                self.secrets.set(&key, &SecretString::new(value)).await
+            }
+            _ => {
+                self.secrets.delete(&key).await?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn google_oauth_client(&self) -> Result<(String, String)> {
+        let client_id = self.settings().await.oauth_client_id.trim().to_string();
+        if client_id.is_empty() {
+            return Err(CoreError::config(
+                "Не задан Google OAuth Client ID. Укажите его в «Настройки» → «OAuth 2.0 (Gmail)» и сохраните настройки.",
+            ));
+        }
+        let client_secret = self
+            .secrets
+            .get(&SecretKey::new(0, SecretKind::OAuthClient))
+            .await?
+            .map(|value| value.expose().to_string())
+            .unwrap_or_default();
+        if client_secret.trim().is_empty() {
+            return Err(CoreError::config(
+                "Не задан Google OAuth Client Secret. Введите его в «Настройки» → «OAuth 2.0 (Gmail)» и нажмите «Сохранить секрет».",
+            ));
+        }
+        Ok((client_id, client_secret))
+    }
+
+    /// Exchanges an account refresh token for a short-lived IMAP access token.
+    pub(crate) async fn oauth_mail_credential(&self, refresh_token: &str) -> Result<SecretString> {
+        let (client_id, client_secret) = self.google_oauth_client().await?;
+        crate::oauth::refresh_access_token(&client_id, &client_secret, refresh_token)
+            .await
+            .map(SecretString::new)
+    }
+
+    /// Starts the installed-app loopback flow, stores the returned refresh
+    /// token in the account's mail secret slot and verifies IMAP with it.
+    pub async fn connect_gmail_oauth<F>(&self, account_id: AccountId, open_browser: F) -> Result<()>
+    where
+        F: FnOnce(&str) -> std::result::Result<(), String>,
+    {
+        let account = self
+            .db
+            .get_account(account_id)
+            .await?
+            .ok_or_else(|| CoreError::not_found(format!("Ящик #{account_id}")))?;
+        if account.imap.auth != ImapAuth::OAuth2 {
+            return Err(CoreError::invalid(
+                "Для ящика выбран вход по паролю. Выберите OAuth 2.0 в настройках ящика.",
+            ));
+        }
+        if account.provider != Provider::Gmail {
+            return Err(CoreError::config(
+                "OAuth 2.0 пока поддерживается только для Gmail.",
+            ));
+        }
+        let (client_id, client_secret) = self.google_oauth_client().await?;
+        let tokens = crate::oauth::authorize_google(
+            &client_id,
+            &client_secret,
+            &account.email,
+            open_browser,
+        )
+        .await?;
+        if let Some(id_token) = tokens.id_token.as_deref() {
+            if let Some(authorized_email) = crate::oauth::email_from_id_token(id_token) {
+                if !authorized_email.eq_ignore_ascii_case(&account.email) {
+                    return Err(CoreError::protocol(
+                        "OAuth",
+                        format!(
+                            "В браузере выбран аккаунт Google {authorized_email}, а ящик в MailBackup-Rust — {}. Повторите вход и выберите нужный аккаунт.",
+                            account.email
+                        ),
+                    ));
+                }
+            }
+        }
+        let refresh_token = tokens
+            .refresh_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                CoreError::protocol(
+                    "OAuth",
+                    "Google не вернул refresh token. Отзовите доступ MailBackup-Rust в настройках безопасности аккаунта Google и повторите вход.",
+                )
+            })?
+            .to_string();
+        self.store_secret(account.id, SecretKind::Mail, &refresh_token)
+            .await?;
+        if !account.imap.is_configured() {
+            return Ok(());
+        }
+        let source = ImapSource::new(&account, SecretString::new(tokens.access_token));
+        if let Err(error) = source.probe().await {
+            return Err(CoreError::protocol(
+                "OAuth",
+                format!(
+                    "Вход через Google выполнен и токен сохранён, но IMAP Gmail недоступен: {error}. Включите IMAP в Gmail: Настройки → «Пересылка и POP/IMAP»."
+                ),
+            ));
+        }
+        Ok(())
     }
 
     pub async fn list_runs(&self, limit: i64) -> Result<Vec<mailbackup_core::BackupRun>> {

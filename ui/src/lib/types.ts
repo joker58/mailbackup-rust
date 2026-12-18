@@ -30,6 +30,7 @@ export type RunStatus = "running" | "success" | "partial" | "failed" | "cancelle
 export type ScheduleMode = "daily" | "weekly" | "monthly" | "everyhours";
 export type Theme = "system" | "light" | "dark";
 export type SecretsBackend = "auto" | "os_keyring" | "encrypted_file";
+export type ImapAuth = "password" | "oauth2";
 export type SmtpTls = "starttls" | "implicit" | "none";
 export type NotifyMode = "never" | "always" | "errors";
 export type SecretKind = "mail" | "files" | "contacts" | "calendar" | "smtp";
@@ -39,6 +40,7 @@ export interface ImapConfig {
   port: number;
   security: TlsMode;
   username: string | null;
+  auth: ImapAuth;
 }
 
 export interface WebDavConfig {
@@ -223,6 +225,7 @@ export interface Settings {
   autostart: boolean;
   minimizeToTray: boolean;
   secretsBackend: SecretsBackend;
+  oauthClientId: string;
   lockEnabled: boolean;
   lockTimeoutMinutes: number;
 }
@@ -517,12 +520,21 @@ export const KIND_LABEL: Record<DataKind, { ru: string; en: string }> = {
 
 export function defaultImap(provider: Provider): ImapConfig {
   const preset = PROVIDERS.find((item) => item.id === provider);
-  if (!preset) return { host: "", port: 993, security: "implicit", username: null };
+  if (!preset) {
+    return {
+      host: "",
+      port: 993,
+      security: "implicit",
+      username: null,
+      auth: "password"
+    };
+  }
   return {
     host: preset.imapHost,
     port: preset.imapPort,
     security: preset.security,
-    username: null
+    username: null,
+    auth: provider === "gmail" ? "oauth2" : "password"
   };
 }
 

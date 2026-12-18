@@ -85,6 +85,12 @@ export const api = {
   serviceUninstall: () => guard(invoke<ServiceOperation>("service_uninstall")),
   saveSettings: (settings: Settings) =>
     guard(invoke<Settings>("save_settings", { settings })),
+  connectGmailOAuth: (accountId: number) =>
+    guard(invoke<void>("connect_gmail_oauth", { accountId })),
+  oauthClientSecretPresent: () =>
+    guard(invoke<boolean>("oauth_client_secret_present")),
+  setOAuthClientSecret: (secret: string | null) =>
+    guard(invoke<void>("set_oauth_client_secret", { secret })),
   appLockStatus: () => guard(invoke<boolean>("app_lock_status")),
   configureAppLock: (enabled: boolean, timeoutMinutes: number, password: string | null) =>
     guard(

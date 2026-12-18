@@ -4,7 +4,8 @@ use sqlx::Row;
 
 use mailbackup_core::{
     Account, AccountDraft, AccountId, AccountStatus, CoreError, DataKind, DavConfig, FilesMode,
-    ImapConfig, KindState, Provider, Result, SecretKind, SecretPresence, TlsMode, WebDavConfig,
+    ImapAuth, ImapConfig, KindState, Provider, Result, SecretKind, SecretPresence, TlsMode,
+    WebDavConfig,
 };
 
 use crate::db::{account_email, db_err, parse_ts, row_bool, ts, Database};
@@ -22,6 +23,20 @@ fn tls_str(value: TlsMode) -> &'static str {
         TlsMode::Implicit => "implicit",
         TlsMode::StartTls => "starttls",
         TlsMode::Plain => "plain",
+    }
+}
+
+fn parse_imap_auth(value: &str) -> ImapAuth {
+    match value {
+        "oauth2" => ImapAuth::OAuth2,
+        _ => ImapAuth::Password,
+    }
+}
+
+fn imap_auth_str(value: ImapAuth) -> &'static str {
+    match value {
+        ImapAuth::Password => "password",
+        ImapAuth::OAuth2 => "oauth2",
     }
 }
 
@@ -51,6 +66,7 @@ fn account_from_row(row: &SqliteRow) -> Account {
             port: row.get::<i64, _>("imap_port").clamp(1, 65535) as u16,
             security: parse_tls(&row.get::<String, _>("imap_security")),
             username: row.get("imap_username"),
+            auth: parse_imap_auth(&row.get::<String, _>("imap_auth")),
         },
         webdav: WebDavConfig {
             url: row.get("webdav_url"),
@@ -158,9 +174,9 @@ impl Database {
         if let Some(existing) = existing {
             sqlx::query(
                 "UPDATE accounts SET display_name = ?, provider = ?, enabled = ?, imap_host = ?, \
-                 imap_port = ?, imap_security = ?, imap_username = ?, webdav_url = ?, \
-                 webdav_username = ?, files_mode = ?, caldav_url = ?, carddav_url = ?, \
-                 updated_at = ? WHERE id = ?",
+                 imap_port = ?, imap_security = ?, imap_username = ?, imap_auth = ?, \
+                 webdav_url = ?, webdav_username = ?, files_mode = ?, caldav_url = ?, \
+                 carddav_url = ?, updated_at = ? WHERE id = ?",
             )
             .bind(&draft.display_name)
             .bind(provider.as_str())
@@ -169,6 +185,7 @@ impl Database {
             .bind(draft.imap.port as i64)
             .bind(tls_str(draft.imap.security))
             .bind(&draft.imap.username)
+            .bind(imap_auth_str(draft.imap.auth))
             .bind(draft.webdav.url.trim())
             .bind(&draft.webdav.username)
             .bind(files_mode_str(draft.files_mode))
@@ -187,9 +204,9 @@ impl Database {
 
         let result = sqlx::query(
             "INSERT INTO accounts (email, display_name, provider, enabled, imap_host, imap_port, \
-             imap_security, imap_username, webdav_url, webdav_username, files_mode, caldav_url, \
-             carddav_url, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             imap_security, imap_username, imap_auth, webdav_url, webdav_username, files_mode, \
+             caldav_url, carddav_url, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&draft.email)
         .bind(&draft.display_name)
@@ -199,6 +216,7 @@ impl Database {
         .bind(draft.imap.port as i64)
         .bind(tls_str(draft.imap.security))
         .bind(&draft.imap.username)
+        .bind(imap_auth_str(draft.imap.auth))
         .bind(draft.webdav.url.trim())
         .bind(&draft.webdav.username)
         .bind(files_mode_str(draft.files_mode))
@@ -280,6 +298,7 @@ impl Database {
                     SecretKind::Archive => None,
                     SecretKind::S3 => None,
                     SecretKind::AppLock => None,
+                    SecretKind::OAuthClient => None,
                 } {
                     presence.set(data_kind, true);
                 }

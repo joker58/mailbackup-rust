@@ -61,6 +61,28 @@ impl Database {
             .await
             .map_err(db_err)?;
         self.ensure_search_schema().await?;
+        self.ensure_account_schema().await?;
+        Ok(())
+    }
+
+    /// Databases created before OAuth 2.0 IMAP support lack the `imap_auth`
+    /// column. Existing rows default to app-password authentication.
+    async fn ensure_account_schema(&self) -> Result<()> {
+        let columns: Vec<String> = sqlx::query("PRAGMA table_info(accounts)")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+            .iter()
+            .map(|row| row.get::<String, _>("name"))
+            .collect();
+        if !columns.iter().any(|column| column == "imap_auth") {
+            sqlx::raw_sql(
+                "ALTER TABLE accounts ADD COLUMN imap_auth TEXT NOT NULL DEFAULT 'password'",
+            )
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        }
         Ok(())
     }
 

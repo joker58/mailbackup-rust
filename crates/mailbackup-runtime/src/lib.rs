@@ -11,6 +11,7 @@ pub mod disk;
 pub mod events;
 pub mod logging;
 pub mod notify;
+pub mod oauth;
 pub mod os_schedule;
 pub mod paths;
 pub mod restore;

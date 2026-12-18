@@ -1,4 +1,5 @@
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
 
 use chrono::Local;
 use mailbackup_core::{
@@ -393,6 +394,42 @@ pub async fn set_s3_password(
     password: Option<String>,
 ) -> Result<(), String> {
     state.service.set_s3_password(password).await.map_err(error)
+}
+
+#[tauri::command]
+pub async fn connect_gmail_oauth(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    account_id: AccountId,
+) -> Result<(), String> {
+    let opener = app.clone();
+    state
+        .service
+        .connect_gmail_oauth(account_id, move |url| {
+            opener
+                .opener()
+                .open_url(url, None::<&str>)
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(error)
+}
+
+#[tauri::command]
+pub async fn oauth_client_secret_present(state: State<'_, DesktopState>) -> Result<bool, String> {
+    Ok(state.service.oauth_client_secret_present().await)
+}
+
+#[tauri::command]
+pub async fn set_oauth_client_secret(
+    state: State<'_, DesktopState>,
+    secret: Option<String>,
+) -> Result<(), String> {
+    state
+        .service
+        .set_oauth_client_secret(secret)
+        .await
+        .map_err(error)
 }
 
 #[tauri::command]

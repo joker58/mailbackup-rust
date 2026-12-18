@@ -21,10 +21,12 @@ pub enum SecretKind {
     S3,
     /// Global application-lock password hash (account id 0).
     AppLock,
+    /// Global OAuth client secret (account id 0).
+    OAuthClient,
 }
 
 impl SecretKind {
-    pub const ALL: [SecretKind; 8] = [
+    pub const ALL: [SecretKind; 9] = [
         SecretKind::Mail,
         SecretKind::Files,
         SecretKind::Contacts,
@@ -33,6 +35,7 @@ impl SecretKind {
         SecretKind::Archive,
         SecretKind::S3,
         SecretKind::AppLock,
+        SecretKind::OAuthClient,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -45,6 +48,7 @@ impl SecretKind {
             SecretKind::Archive => "archive",
             SecretKind::S3 => "s3",
             SecretKind::AppLock => "applock",
+            SecretKind::OAuthClient => "oauth_client",
         }
     }
 
@@ -58,6 +62,7 @@ impl SecretKind {
             "archive" => Some(SecretKind::Archive),
             "s3" => Some(SecretKind::S3),
             "applock" => Some(SecretKind::AppLock),
+            "oauth_client" => Some(SecretKind::OAuthClient),
             _ => None,
         }
     }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use mailbackup_core::{
-    Account, CoreError, DataKind, Provider, RestoreJob, RestoreOutcome, RestoreRequest,
+    Account, CoreError, DataKind, ImapAuth, Provider, RestoreJob, RestoreOutcome, RestoreRequest,
     RestoreTarget, Result, RunStatus, SecretString,
 };
 use mailbackup_protocols::{
@@ -173,7 +173,10 @@ impl AppService {
                 tracing::warn!(kind = kind.as_str(), "Пароль для восстановления не задан");
                 continue;
             };
-            let secret = SecretString::new(secret);
+            let mut secret = SecretString::new(secret);
+            if *kind == DataKind::Mail && target.imap.auth == ImapAuth::OAuth2 {
+                secret = self.oauth_mail_credential(secret.expose()).await?;
+            }
             let target_impl: Option<Arc<dyn RestoreTarget>> = match kind {
                 DataKind::Mail if target.imap.is_configured() => {
                     Some(Arc::new(ImapRestoreTarget::new(&target, secret)))
