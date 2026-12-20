@@ -43,6 +43,11 @@ must be created once in Google Cloud Console:
      and the Client Secret in the configured secret vault;
    - alternatively paste the **Google OAuth Client ID** and **Client Secret**
      manually and use the save buttons. The secret is never written to SQLite.
+
+   For security, a saved Client Secret is never sent back to the UI: the
+   password field stays empty after loading JSON, and the card shows a
+   **Client Secret saved** badge. Typing a new value replaces the stored
+   secret.
 2. **Accounts → add or edit a Gmail account**:
    - provider: **Gmail**, server `imap.gmail.com`, port `993`, SSL/TLS;
    - **IMAP authentication**: **OAuth 2.0 (Google)**;

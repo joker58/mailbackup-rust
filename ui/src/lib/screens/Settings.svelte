@@ -928,7 +928,9 @@
             type="password"
             bind:value={oauthSecret}
             autocomplete="new-password"
-            placeholder={oauthConfigured ? "••••••••" : ""}
+            placeholder={oauthConfigured
+              ? $t("settings.oauthSecretPlaceholderSaved")
+              : $t("settings.oauthSecretPlaceholder")}
           />
         </div>
         <button
@@ -940,8 +942,13 @@
           {$t("settings.oauthSaveSecret")}
         </button>
       </div>
-      <div class="hint">
-        {oauthConfigured ? $t("settings.oauthConfigured") : $t("settings.oauthNotConfigured")}
+      <div class="toolbar" style="margin-top:8px">
+        <span class="badge {oauthConfigured ? "badge-success" : "badge-partial"}">
+          {oauthConfigured ? $t("settings.oauthSecretSaved") : $t("settings.oauthSecretMissing")}
+        </span>
+        <span class="hint">
+          {oauthConfigured ? $t("settings.oauthConfigured") : $t("settings.oauthNotConfigured")}
+        </span>
       </div>
       <div class="hint" style="margin-top:6px">{$t("settings.oauthHint")}</div>
     </section>

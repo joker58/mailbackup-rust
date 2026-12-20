@@ -306,6 +306,10 @@ export const pt: Record<string, string> = {
   "settings.tabAbout": "Acerca de",
   "settings.oauthImportJson": "Carregar JSON do cliente Google",
   "settings.oauthImporting": "A ler o JSON…",
-  "settings.oauthImportSuccess": "Client ID e Client Secret carregados do JSON",
+  "settings.oauthImportSuccess": "Client ID e Client Secret carregados do JSON. O segredo está guardado no cofre e não é mostrado no campo.",
   "settings.oauthImportFailed": "Não foi possível carregar o JSON do cliente OAuth",
+  "settings.oauthSecretSaved": "Client Secret guardado",
+  "settings.oauthSecretMissing": "Client Secret não definido",
+  "settings.oauthSecretPlaceholderSaved": "Segredo guardado — introduza um novo para substituir",
+  "settings.oauthSecretPlaceholder": "Cole o Client Secret",
 };

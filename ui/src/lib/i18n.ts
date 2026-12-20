@@ -339,8 +339,12 @@ const ru: Record<string, string> = {
   "settings.tabAbout": "О программе",
   "settings.oauthImportJson": "Загрузить JSON клиента Google",
   "settings.oauthImporting": "Чтение JSON…",
-  "settings.oauthImportSuccess": "Client ID и Client Secret загружены из JSON",
+  "settings.oauthImportSuccess": "Client ID и Client Secret загружены из JSON. Секрет сохранён в хранилище и не показывается в поле.",
   "settings.oauthImportFailed": "Не удалось загрузить JSON OAuth-клиента",
+  "settings.oauthSecretSaved": "Client Secret сохранён",
+  "settings.oauthSecretMissing": "Client Secret не задан",
+  "settings.oauthSecretPlaceholderSaved": "Секрет сохранён — введите новый, чтобы заменить",
+  "settings.oauthSecretPlaceholder": "Вставьте Client Secret",
 };
 
 const en: Record<string, string> = {
@@ -656,8 +660,12 @@ const en: Record<string, string> = {
   "settings.tabAbout": "About",
   "settings.oauthImportJson": "Load Google client JSON",
   "settings.oauthImporting": "Reading JSON…",
-  "settings.oauthImportSuccess": "Client ID and Client Secret loaded from JSON",
+  "settings.oauthImportSuccess": "Client ID and Client Secret loaded from JSON. The secret is stored in the vault and is not shown in the field.",
   "settings.oauthImportFailed": "Could not load the OAuth client JSON",
+  "settings.oauthSecretSaved": "Client Secret saved",
+  "settings.oauthSecretMissing": "Client Secret not set",
+  "settings.oauthSecretPlaceholderSaved": "Secret saved — type a new one to replace it",
+  "settings.oauthSecretPlaceholder": "Paste the Client Secret",
 };
 
 const stored = typeof localStorage !== "undefined" ? localStorage.getItem("mb-locale") : null;
