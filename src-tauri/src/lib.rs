@@ -201,6 +201,7 @@ pub fn run() {
             commands::connect_gmail_oauth,
             commands::oauth_client_secret_present,
             commands::set_oauth_client_secret,
+            commands::import_oauth_client_json,
             commands::s3_sync,
             commands::archive_folders,
             commands::archive_search,

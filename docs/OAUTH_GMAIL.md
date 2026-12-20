@@ -18,6 +18,8 @@ must be created once in Google Cloud Console:
 3. **APIs & Services → OAuth consent screen**:
    - choose **External** (or **Internal** for a Google Workspace organization);
    - fill in the app name and support e-mail;
+   - under **Data access / Scopes**, add `https://mail.google.com/`
+     (Gmail API scope) if it is not already listed;
    - add your Gmail address under **Test users** while the app is in **Testing**
      status.
 4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
@@ -35,10 +37,12 @@ must be created once in Google Cloud Console:
 ## Configure MailBackup-Rust
 
 1. **Settings → OAuth 2.0 (Gmail)**:
-   - paste the **Google OAuth Client ID** and save the settings;
-   - paste the **Google OAuth Client Secret** and click **Сохранить секрет**
-     (Save secret). The secret is stored in the configured secret vault, not
-     in SQLite.
+   - fastest way: click **Загрузить JSON клиента Google** (Load Google client
+     JSON) and select the downloaded `client_secret_*.json` file for the
+     **Desktop app** OAuth client. The app stores the Client ID in settings
+     and the Client Secret in the configured secret vault;
+   - alternatively paste the **Google OAuth Client ID** and **Client Secret**
+     manually and use the save buttons. The secret is never written to SQLite.
 2. **Accounts → add or edit a Gmail account**:
    - provider: **Gmail**, server `imap.gmail.com`, port `993`, SSL/TLS;
    - **IMAP authentication**: **OAuth 2.0 (Google)**;

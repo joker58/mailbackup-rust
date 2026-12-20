@@ -1015,6 +1015,12 @@ tbody tr.clickable:hover {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
 
+.tabs.settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
 .secret-row {
   display: grid;
   grid-template-columns: 1fr auto;

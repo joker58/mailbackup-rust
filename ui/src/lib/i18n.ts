@@ -330,6 +330,17 @@ const ru: Record<string, string> = {
   "settings.oauthHint": "Создайте OAuth Client ID типа «Desktop app» в Google Cloud Console, включите Gmail API и добавьте свой адрес в тестовые пользователи (или опубликуйте приложение). В Gmail включите IMAP. Redirect URI не нужен: используется loopback 127.0.0.1. Режим Testing ограничивает срок refresh token семью днями.",
   "settings.oauthSaved": "Client Secret сохранён",
   "settings.oauthSecretFailed": "Не удалось сохранить Client Secret",
+  "settings.tabGeneral": "Общие",
+  "settings.tabSchedule": "Расписание",
+  "settings.tabService": "Служба Windows",
+  "settings.tabNotifications": "Почта и уведомления",
+  "settings.tabStorage": "Хранилище",
+  "settings.tabImap": "IMAP-справочник",
+  "settings.tabAbout": "О программе",
+  "settings.oauthImportJson": "Загрузить JSON клиента Google",
+  "settings.oauthImporting": "Чтение JSON…",
+  "settings.oauthImportSuccess": "Client ID и Client Secret загружены из JSON",
+  "settings.oauthImportFailed": "Не удалось загрузить JSON OAuth-клиента",
 };
 
 const en: Record<string, string> = {
@@ -636,6 +647,17 @@ const en: Record<string, string> = {
   "settings.oauthHint": "Create an OAuth Client ID of type “Desktop app” in Google Cloud Console, enable the Gmail API and add your address as a test user (or publish the app). Enable IMAP in Gmail. No redirect URI is needed: the loopback 127.0.0.1 is used. Testing mode limits refresh tokens to seven days.",
   "settings.oauthSaved": "Client Secret saved",
   "settings.oauthSecretFailed": "Could not save the Client Secret",
+  "settings.tabGeneral": "General",
+  "settings.tabSchedule": "Schedule",
+  "settings.tabService": "Windows service",
+  "settings.tabNotifications": "Mail & notifications",
+  "settings.tabStorage": "Storage",
+  "settings.tabImap": "IMAP directory",
+  "settings.tabAbout": "About",
+  "settings.oauthImportJson": "Load Google client JSON",
+  "settings.oauthImporting": "Reading JSON…",
+  "settings.oauthImportSuccess": "Client ID and Client Secret loaded from JSON",
+  "settings.oauthImportFailed": "Could not load the OAuth client JSON",
 };
 
 const stored = typeof localStorage !== "undefined" ? localStorage.getItem("mb-locale") : null;

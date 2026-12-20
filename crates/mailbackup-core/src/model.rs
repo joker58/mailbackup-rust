@@ -293,6 +293,7 @@ impl Default for FilesMode {
 #[serde(rename_all = "snake_case")]
 pub enum ImapAuth {
     Password,
+    #[serde(rename = "oauth2", alias = "o_auth2")]
     OAuth2,
 }
 
@@ -1376,6 +1377,18 @@ mod tests {
         assert_eq!(Provider::detect("a@sapo.pt"), Provider::Sapo);
         assert_eq!(Provider::detect("a@terra.es"), Provider::Terra);
         assert_eq!(Provider::detect("a@example.org"), Provider::Generic);
+    }
+
+    #[test]
+    fn imap_auth_uses_oauth2_wire_name() {
+        let config = ImapConfig {
+            auth: ImapAuth::OAuth2,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&config).expect("serialize");
+        assert!(json.contains("\"auth\":\"oauth2\""), "{json}");
+        let parsed: ImapConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed.auth, ImapAuth::OAuth2);
     }
 
     #[test]

@@ -1343,6 +1343,22 @@ impl AppService {
         }
     }
 
+    /// Imports a Google `client_secret_*.json` file (Desktop app OAuth client):
+    /// stores the public Client ID in settings and the Client Secret in the
+    /// configured secret vault. The returned settings contain no secret.
+    pub async fn import_google_oauth_client_json(
+        self: &Arc<Self>,
+        content: &str,
+    ) -> Result<Settings> {
+        let client = crate::oauth::parse_client_json(content)?;
+        let mut settings = self.settings().await;
+        settings.oauth_client_id = client.client_id;
+        let saved = self.save_settings(settings).await?;
+        self.set_oauth_client_secret(Some(client.client_secret))
+            .await?;
+        Ok(saved)
+    }
+
     async fn google_oauth_client(&self) -> Result<(String, String)> {
         let client_id = self.settings().await.oauth_client_id.trim().to_string();
         if client_id.is_empty() {

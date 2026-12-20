@@ -52,6 +52,18 @@
   let serviceBusy = $state(false);
   let serviceAction = $state("");
   let admin = $state(true);
+  let oauthFileInput = $state<HTMLInputElement | null>(null);
+  let oauthImporting = $state(false);
+
+  type SettingsTab =
+    | "general"
+    | "schedule"
+    | "service"
+    | "notifications"
+    | "storage"
+    | "imap"
+    | "about";
+  let settingsTab = $state<SettingsTab>("general");
 
   const weekdays = [
     { value: 1, label: "Пн" },
@@ -354,6 +366,30 @@
     }
   }
 
+  function pickOAuthJson() {
+    oauthFileInput?.click();
+  }
+
+  async function onOAuthJson(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    oauthImporting = true;
+    try {
+      const imported = await api.importOAuthClientJson(await file.text());
+      settings.set(imported);
+      if (draft) draft.oauthClientId = imported.oauthClientId;
+      oauthConfigured = await api.oauthClientSecretPresent();
+      oauthSecret = "";
+      toast($t("settings.oauthImportSuccess"), "success");
+    } catch (cause) {
+      toast($t("settings.oauthImportFailed"), "error", String(cause));
+    } finally {
+      oauthImporting = false;
+      input.value = "";
+    }
+  }
+
   async function installTask() {
     if (!draft) return;
     if (draft.schedule.runWhenLoggedOut) {
@@ -501,7 +537,62 @@
 {#if !draft}
   <div class="empty">{$t("common.loading")}</div>
 {:else}
+  <div class="tabs settings-tabs">
+    <button
+      type="button"
+      class={settingsTab === "general" ? "active" : ""}
+      onclick={() => (settingsTab = "general")}
+    >
+      {$t("settings.tabGeneral")}
+    </button>
+    <button
+      type="button"
+      class={settingsTab === "schedule" ? "active" : ""}
+      onclick={() => (settingsTab = "schedule")}
+    >
+      {$t("settings.tabSchedule")}
+    </button>
+    {#if $appInfo?.os === "windows"}
+      <button
+        type="button"
+        class={settingsTab === "service" ? "active" : ""}
+        onclick={() => (settingsTab = "service")}
+      >
+        {$t("settings.tabService")}
+      </button>
+    {/if}
+    <button
+      type="button"
+      class={settingsTab === "notifications" ? "active" : ""}
+      onclick={() => (settingsTab = "notifications")}
+    >
+      {$t("settings.tabNotifications")}
+    </button>
+    <button
+      type="button"
+      class={settingsTab === "storage" ? "active" : ""}
+      onclick={() => (settingsTab = "storage")}
+    >
+      {$t("settings.tabStorage")}
+    </button>
+    <button
+      type="button"
+      class={settingsTab === "imap" ? "active" : ""}
+      onclick={() => (settingsTab = "imap")}
+    >
+      {$t("settings.tabImap")}
+    </button>
+    <button
+      type="button"
+      class={settingsTab === "about" ? "active" : ""}
+      onclick={() => (settingsTab = "about")}
+    >
+      {$t("settings.tabAbout")}
+    </button>
+  </div>
+
   <div class="grid grid-2">
+    {#if settingsTab === "general"}
     <section class="card">
       <h2 class="card-title">{$t("settings.archive")}</h2>
       <div class="field">
@@ -609,6 +700,8 @@
       <div class="hint">{$t("settings.lockHint")}</div>
     </section>
 
+    {:else if settingsTab === "schedule"}
+    <div style="grid-column:1/-1">
     <section class="card">
       <h2 class="card-title">
         <span>{$t("settings.schedule")}</span>
@@ -695,7 +788,9 @@
         {$t("settings.taskHintAdmin")}
       </div>
     </section>
+    </div>
 
+    {:else if settingsTab === "service"}
     {#if $appInfo?.os === "windows"}
       <section class="card" style="grid-column:1/-1">
         <h2 class="card-title">
@@ -794,8 +889,27 @@
       </section>
     {/if}
 
+    {:else if settingsTab === "notifications"}
+    <div style="grid-column:1/-1;display:grid;gap:16px">
     <section class="card">
       <h2 class="card-title">{$t("settings.oauth")}</h2>
+      <div class="toolbar" style="margin-bottom:12px">
+        <button
+          class="btn"
+          type="button"
+          onclick={pickOAuthJson}
+          disabled={oauthImporting || saving}
+        >
+          {oauthImporting ? $t("settings.oauthImporting") : $t("settings.oauthImportJson")}
+        </button>
+        <input
+          type="file"
+          accept=".json,application/json"
+          bind:this={oauthFileInput}
+          onchange={onOAuthJson}
+          style="display:none"
+        />
+      </div>
       <div class="field">
         <label for="oauth-client-id">{$t("settings.oauthClientId")}</label>
         <input
@@ -888,7 +1002,10 @@
         <button class="btn" type="button" onclick={saveSmtpPassword}>Сохранить пароль</button>
       </div>
     </section>
+    </div>
 
+    {:else if settingsTab === "storage"}
+    <div style="grid-column:1/-1;display:grid;gap:16px">
     <section class="card">
       <h2 class="card-title">S3-хранилище (зеркало архива)</h2>
       <label class="check">
@@ -1027,7 +1144,10 @@
         </div>
       {/if}
     </section>
+    </div>
 
+    {:else if settingsTab === "imap"}
+    <div style="grid-column:1/-1">
     <section class="card">
       <h2 class="card-title">{$t("settings.imapDirectory")}</h2>
       <div class="hint" style="margin-bottom:10px">{$t("settings.imapDirectoryHint")}</div>
@@ -1057,7 +1177,10 @@
         </table>
       </div>
     </section>
+    </div>
 
+    {:else if settingsTab === "about"}
+    <div style="grid-column:1/-1">
     <section class="card">
       <h2 class="card-title">{$t("settings.about")}</h2>
       <dl class="kv">
@@ -1089,5 +1212,7 @@
         <div class="hint" style="margin-top:6px">{updateStatus}</div>
       {/if}
     </section>
+    </div>
+    {/if}
   </div>
 {/if}

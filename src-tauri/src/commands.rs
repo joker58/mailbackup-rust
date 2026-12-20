@@ -433,6 +433,19 @@ pub async fn set_oauth_client_secret(
 }
 
 #[tauri::command]
+pub async fn import_oauth_client_json(
+    state: State<'_, DesktopState>,
+    content: String,
+) -> Result<Settings, String> {
+    state
+        .service
+        .clone()
+        .import_google_oauth_client_json(&content)
+        .await
+        .map_err(error)
+}
+
+#[tauri::command]
 pub async fn s3_sync(state: State<'_, DesktopState>) -> Result<Option<(u64, u64)>, String> {
     state.service.sync_s3().await.map_err(error)
 }

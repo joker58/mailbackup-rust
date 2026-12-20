@@ -91,6 +91,8 @@ export const api = {
     guard(invoke<boolean>("oauth_client_secret_present")),
   setOAuthClientSecret: (secret: string | null) =>
     guard(invoke<void>("set_oauth_client_secret", { secret })),
+  importOAuthClientJson: (content: string) =>
+    guard(invoke<Settings>("import_oauth_client_json", { content })),
   appLockStatus: () => guard(invoke<boolean>("app_lock_status")),
   configureAppLock: (enabled: boolean, timeoutMinutes: number, password: string | null) =>
     guard(

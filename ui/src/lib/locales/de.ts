@@ -297,5 +297,15 @@ export const de: Record<string, string> = {
   "settings.oauthHint": "Erstellen Sie in der Google Cloud Console eine OAuth-Client-ID vom Typ „Desktop app“, aktivieren Sie die Gmail API und fügen Sie Ihre Adresse als Testnutzer hinzu (oder veröffentlichen Sie die App). Aktivieren Sie IMAP in Gmail. Keine Redirect-URI nötig: Es wird Loopback 127.0.0.1 verwendet. Der Testing-Modus begrenzt Refresh-Tokens auf sieben Tage.",
   "settings.oauthSaved": "Client Secret gespeichert",
   "settings.oauthSecretFailed": "Client Secret konnte nicht gespeichert werden",
-
+  "settings.tabGeneral": "Allgemein",
+  "settings.tabSchedule": "Zeitplan",
+  "settings.tabService": "Windows-Dienst",
+  "settings.tabNotifications": "E-Mail & Benachrichtigungen",
+  "settings.tabStorage": "Speicher",
+  "settings.tabImap": "IMAP-Verzeichnis",
+  "settings.tabAbout": "Über",
+  "settings.oauthImportJson": "Google-Client-JSON laden",
+  "settings.oauthImporting": "JSON wird gelesen…",
+  "settings.oauthImportSuccess": "Client ID und Client Secret aus JSON geladen",
+  "settings.oauthImportFailed": "OAuth-Client-JSON konnte nicht geladen werden",
 };

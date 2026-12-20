@@ -51,6 +51,60 @@ pub fn email_from_id_token(id_token: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Client credentials parsed from a Google `client_secret_*.json` file for a
+/// "Desktop app" OAuth client. The struct intentionally has no `Debug` impl so
+/// the client secret cannot be accidentally logged.
+pub struct GoogleOAuthClient {
+    pub client_id: String,
+    pub client_secret: String,
+    pub project_id: Option<String>,
+}
+
+/// Parses the JSON downloaded from Google Cloud Console ("Desktop app" OAuth
+/// client). Web-application clients are rejected: the loopback flow used here
+/// is the installed-app flow.
+pub fn parse_client_json(content: &str) -> Result<GoogleOAuthClient> {
+    let value: serde_json::Value = serde_json::from_str(content).map_err(|_| {
+        CoreError::invalid("Файл не является корректным JSON OAuth-клиента Google.")
+    })?;
+    let Some(installed) = value.get("installed") else {
+        if value.get("web").is_some() {
+            return Err(CoreError::invalid(
+                "Файл содержит OAuth-клиент типа Web application. Создайте OAuth Client ID типа «Desktop app» и загрузите его JSON.",
+            ));
+        }
+        return Err(CoreError::invalid(
+            "В JSON нет раздела «installed». Выберите файл client_secret_*.json, скачанный для OAuth Client ID типа «Desktop app».",
+        ));
+    };
+    let field = |name: &str, label: &str| -> Result<String> {
+        installed
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| {
+                CoreError::invalid(format!(
+                    "В JSON OAuth-клиента отсутствует поле «{name}» ({label})."
+                ))
+            })
+    };
+    let client_id = field("client_id", "Client ID")?;
+    let client_secret = field("client_secret", "Client Secret")?;
+    let project_id = installed
+        .get("project_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    Ok(GoogleOAuthClient {
+        client_id,
+        client_secret,
+        project_id,
+    })
+}
+
 /// Builds the Google authorization URL for an installed application using a
 /// loopback redirect URI and a per-request CSRF `state` value.
 pub fn authorization_url(
@@ -445,5 +499,41 @@ mod tests {
             Some("user@gmail.com")
         );
         assert!(email_from_id_token("not-a-jwt").is_none());
+    }
+
+    #[test]
+    fn parses_desktop_client_json() {
+        let content = r#"{
+            "installed": {
+                "client_id": "123-abc.apps.googleusercontent.com",
+                "project_id": "mailbackup-test",
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": "https://oauth2.googleapis.com/token",
+                "client_secret": "s3cr3t",
+                "redirect_uris": ["http://localhost"]
+            }
+        }"#;
+        let client = parse_client_json(content).expect("client");
+        assert_eq!(client.client_id, "123-abc.apps.googleusercontent.com");
+        assert_eq!(client.client_secret, "s3cr3t");
+        assert_eq!(client.project_id.as_deref(), Some("mailbackup-test"));
+    }
+
+    #[test]
+    fn rejects_web_client_json() {
+        let content = r#"{
+            "web": { "client_id": "id", "client_secret": "secret" }
+        }"#;
+        let error = parse_client_json(content).err().expect("error");
+        assert!(error.to_string().contains("Desktop app"));
+    }
+
+    #[test]
+    fn rejects_client_json_without_secret() {
+        let content = r#"{
+            "installed": { "client_id": "id" }
+        }"#;
+        let error = parse_client_json(content).err().expect("error");
+        assert!(error.to_string().contains("client_secret"));
     }
 }
