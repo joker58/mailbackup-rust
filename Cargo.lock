@@ -3092,7 +3092,7 @@ dependencies = [
 
 [[package]]
 name = "mailbackup-cli"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3110,7 +3110,7 @@ dependencies = [
 
 [[package]]
 name = "mailbackup-core"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3127,7 +3127,7 @@ dependencies = [
 
 [[package]]
 name = "mailbackup-crypto"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "chacha20poly1305",
@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "mailbackup-desktop"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3171,7 +3171,7 @@ dependencies = [
 
 [[package]]
 name = "mailbackup-protocols"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3197,7 +3197,7 @@ dependencies = [
 
 [[package]]
 name = "mailbackup-runtime"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3234,7 +3234,7 @@ dependencies = [
 
 [[package]]
 name = "mailbackup-storage"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "chacha20poly1305",
