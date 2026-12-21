@@ -961,7 +961,7 @@ impl AppService {
                 self.publish_error(run_id, &account, kind, &message);
                 continue;
             }
-            let source = match self.build_source(&account, kind, secret).await {
+            let base_source = match self.build_source(&account, kind, secret.clone()).await {
                 Ok(source) => source,
                 Err(error) => {
                     self.db
@@ -1019,15 +1019,6 @@ impl AppService {
                 .needs_repair(account.id, kind)
                 .await
                 .unwrap_or_default();
-            let ctx = SyncContext {
-                run_id: run_id.to_string(),
-                account: account.clone(),
-                sink: sink.clone(),
-                state: sync_state,
-                progress: self.progress_sink(),
-                cancel: token.clone(),
-                repair_ids,
-            };
             if let Err(error) = sink.begin().await {
                 let message = format!("{}: {error}", kind_title(kind));
                 errors.push(message.clone());
@@ -1045,7 +1036,47 @@ impl AppService {
                 self.publish_error(run_id, &account, kind, &error.to_string());
                 continue;
             }
-            let result = source.sync(ctx).await;
+            let mut sync_attempt = 0_u32;
+            let result = loop {
+                sync_attempt += 1;
+                let source = if sync_attempt == 1 {
+                    base_source.clone()
+                } else {
+                    match self.build_source(&account, kind, secret.clone()).await {
+                        Ok(source) => source,
+                        Err(error) => break Err(error),
+                    }
+                };
+                let ctx = SyncContext {
+                    run_id: run_id.to_string(),
+                    account: account.clone(),
+                    sink: sink.clone(),
+                    state: sync_state.clone(),
+                    progress: self.progress_sink(),
+                    cancel: token.clone(),
+                    repair_ids: repair_ids.clone(),
+                };
+                let attempt_result = source.sync(ctx).await;
+                match attempt_result {
+                    Err(error)
+                        if sync_attempt < 3
+                            && is_retryable_imap_error(
+                                &error,
+                                account.imap.auth == ImapAuth::OAuth2,
+                            ) =>
+                    {
+                        tracing::warn!(
+                            run_id,
+                            account = %account.email,
+                            attempt = sync_attempt,
+                            error = %error,
+                            "IMAP sync failed with a transient error; retrying with a fresh session/token"
+                        );
+                        tokio::time::sleep(Duration::from_secs(3 * sync_attempt as u64)).await;
+                    }
+                    other => break other,
+                }
+            };
             if let Err(error) = sink.finish().await {
                 tracing::warn!(%error, kind = kind.as_str(), "Не удалось записать checksums");
             }
@@ -1692,6 +1723,32 @@ impl AppService {
     pub async fn os_schedule_status(&self) -> Result<String> {
         os_schedule::status().await
     }
+}
+
+/// Returns true for IMAP failures that a fresh connection and/or a fresh
+/// OAuth access token can plausibly recover from. A retry rebuilds the source
+/// so OAuth access tokens expired during a multi-hour sync are refreshed.
+fn is_retryable_imap_error(error: &CoreError, oauth2: bool) -> bool {
+    let message = match error {
+        CoreError::Protocol { protocol, message } if *protocol == "IMAP" => message,
+        _ => return false,
+    };
+    let message = message.to_lowercase();
+    if message.contains("os error")
+        || message.contains("connection lost")
+        || message.contains("соединение")
+        || message.contains("timed out")
+        || message.contains("unexpected eof")
+        || message.contains("broken pipe")
+    {
+        return true;
+    }
+    oauth2
+        && (message.contains("oauth-токен")
+            || message.contains("oauth")
+            || message.contains("authenticationfailed")
+            || message.contains("invalid credentials")
+            || message.contains("сервер отклонил логин"))
 }
 
 fn scheduled_next(spec: &ScheduleSpec) -> Option<DateTime<Utc>> {

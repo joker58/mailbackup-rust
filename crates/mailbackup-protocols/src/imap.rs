@@ -120,10 +120,9 @@ impl BackupSource for ImapSource {
         let email = self.email.clone();
 
         let worker = tokio::task::spawn_blocking(move || {
-            match connect_session(&config, &username, &password, provider) {
-                Ok(session) => run_worker(session, provider, &cursors, &repair, tx, cancel),
-                Err(error) => Err(error),
-            }
+            run_worker(
+                &config, &username, &password, provider, &cursors, &repair, tx, cancel,
+            )
         });
 
         let sink = ctx.sink.clone();
@@ -344,11 +343,20 @@ fn imap_error(error: imap::Error, provider: Provider, action: &str) -> CoreError
         detail = %detail,
         "IMAP operation failed"
     );
-    let hint = if matches!(&error, imap::Error::Parse(_)) {
-        "Сервер вернул нестандартный или неполный IMAP-ответ. Подробности с UID и типом \
-         ответа записаны в лог; приложение пытается загрузить проблемные письма по одному."
-    } else {
-        CoreError::login_hint(provider)
+    let hint = match &error {
+        imap::Error::Parse(_) => {
+            "Сервер вернул нестандартный или неполный IMAP-ответ. Приложение пытается \
+             загрузить проблемные письма по одному; подробности записаны в лог."
+        }
+        imap::Error::Io(_) | imap::Error::ConnectionLost => {
+            "Соединение с IMAP-сервером было прервано. Приложение повторяет подключение; \
+             после ошибки запуск продолжится с сохранённого курсора."
+        }
+        imap::Error::No(_) | imap::Error::Bad(_) => CoreError::login_hint(provider),
+        _ => {
+            "Проверьте сетевое соединение и повторите запуск; уже загруженные письма \
+              сохранятся в архиве."
+        }
     };
     CoreError::protocol("IMAP", format!("{action}: {error}. {hint}"))
 }
@@ -513,47 +521,156 @@ fn cursor_for(
     value.get("last_uid").and_then(|v| v.as_u64()).unwrap_or(0) as u32
 }
 
+fn is_imap_auth_error(error: &CoreError) -> bool {
+    matches!(
+        error,
+        CoreError::Protocol { protocol, message }
+            if *protocol == "IMAP"
+                && (message.contains("Сервер отклонил логин")
+                    || message.contains("Сервер отклонил OAuth-токен"))
+    )
+}
+
+fn open_folder_with_retry(
+    config: &ImapConfig,
+    username: &str,
+    password: &SecretString,
+    provider: Provider,
+    folder: &str,
+    cancel: &CancellationToken,
+) -> Result<(TlsSession, u32, Vec<u32>)> {
+    let mut last_error = CoreError::protocol("IMAP", format!("Не удалось открыть папку {folder}"));
+    for attempt in 1..=3 {
+        if cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        if attempt > 1 {
+            std::thread::sleep(std::time::Duration::from_secs(2 * (attempt as u64 - 1)));
+        }
+        let mut session = match connect_session(config, username, password, provider) {
+            Ok(session) => session,
+            Err(error) => {
+                if is_imap_auth_error(&error) {
+                    return Err(error);
+                }
+                tracing::warn!(folder = %folder, attempt, error = %error, "IMAP connect failed while opening folder; retrying");
+                last_error = error;
+                continue;
+            }
+        };
+        let mailbox = match session.select(folder) {
+            Ok(mailbox) => mailbox,
+            Err(error) => {
+                let mapped = imap_error(error, provider, &format!("SELECT {folder}"));
+                tracing::warn!(folder = %folder, attempt, error = %mapped, "IMAP SELECT failed; reconnecting and retrying");
+                last_error = mapped;
+                let _ = session.logout();
+                continue;
+            }
+        };
+        let uid_validity = mailbox.uid_validity.unwrap_or(0);
+        let mut all: Vec<u32> = match session.uid_search("ALL") {
+            Ok(uids) => uids.into_iter().collect(),
+            Err(error) => {
+                let mapped = imap_error(error, provider, &format!("UID SEARCH {folder}"));
+                tracing::warn!(folder = %folder, attempt, error = %mapped, "IMAP UID SEARCH failed; reconnecting and retrying");
+                last_error = mapped;
+                let _ = session.logout();
+                continue;
+            }
+        };
+        all.sort_unstable();
+        return Ok((session, uid_validity, all));
+    }
+    Err(last_error)
+}
+
 fn run_worker(
-    mut session: TlsSession,
+    config: &ImapConfig,
+    username: &str,
+    password: &SecretString,
     provider: Provider,
     cursors: &HashMap<String, serde_json::Value>,
     repair: &HashSet<(String, u32)>,
     tx: mpsc::Sender<ImapEvent>,
     cancel: CancellationToken,
 ) -> Result<()> {
-    let names = session
-        .list(None, Some("*"))
-        .map_err(|error| imap_error(error, provider, "Список папок"))?;
-    let mut folders: Vec<String> = names
-        .iter()
-        .filter(|name| {
-            !name
-                .attributes()
-                .iter()
-                .any(|attribute| matches!(attribute, imap::types::NameAttribute::NoSelect))
-        })
-        .map(|name| name.name().to_string())
-        .filter(|name| !name.is_empty())
-        .collect();
-    folders.sort();
-    folders.dedup();
+    let mut folders: Option<Vec<String>> = None;
+    let mut last_error = CoreError::protocol("IMAP", "Не удалось получить список папок");
+    for attempt in 1..=3 {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        if attempt > 1 {
+            std::thread::sleep(std::time::Duration::from_secs(2 * (attempt as u64 - 1)));
+        }
+        let mut session = match connect_session(config, username, password, provider) {
+            Ok(session) => session,
+            Err(error) => {
+                if is_imap_auth_error(&error) {
+                    return Err(error);
+                }
+                tracing::warn!(attempt, error = %error, "IMAP connect failed while listing folders; retrying");
+                last_error = error;
+                continue;
+            }
+        };
+        match session.list(None, Some("*")) {
+            Ok(names) => {
+                let mut list: Vec<String> = names
+                    .iter()
+                    .filter(|name| {
+                        !name.attributes().iter().any(|attribute| {
+                            matches!(attribute, imap::types::NameAttribute::NoSelect)
+                        })
+                    })
+                    .map(|name| name.name().to_string())
+                    .filter(|name| !name.is_empty())
+                    .collect();
+                list.sort();
+                list.dedup();
+                let _ = session.logout();
+                folders = Some(list);
+                break;
+            }
+            Err(error) => {
+                last_error = imap_error(error, provider, "Список папок");
+                if is_imap_auth_error(&last_error) {
+                    return Err(last_error);
+                }
+                tracing::warn!(attempt, error = %last_error, "IMAP folder list failed; retrying");
+                let _ = session.logout();
+            }
+        }
+    }
+    let Some(folders) = folders else {
+        return Err(last_error);
+    };
 
     let send = |event: ImapEvent| -> bool { tx.blocking_send(event).is_ok() };
+    let mut folder_errors: Vec<String> = Vec::new();
 
     for folder in folders {
         if cancel.is_cancelled() {
             return Ok(());
         }
-        let mailbox = session
-            .select(&folder)
-            .map_err(|error| imap_error(error, provider, &format!("SELECT {folder}")))?;
-        let uid_validity = mailbox.uid_validity.unwrap_or(0);
-        let mut all: Vec<u32> = session
-            .uid_search("ALL")
-            .map_err(|error| imap_error(error, provider, &format!("UID SEARCH {folder}")))?
-            .into_iter()
-            .collect();
-        all.sort_unstable();
+        // Use a fresh authenticated session per folder. Gmail (and other
+        // providers) can drop connections after a long large-mailbox transfer;
+        // a fresh session for the next folder avoids losing the whole sync.
+        let (mut session, uid_validity, all) = match open_folder_with_retry(
+            config, username, password, provider, &folder, &cancel,
+        ) {
+            Ok(opened) => opened,
+            Err(error) if error.is_cancelled() => return Ok(()),
+            Err(error) => {
+                if is_imap_auth_error(&error) {
+                    return Err(error);
+                }
+                tracing::error!(folder = %folder, error = %error, "IMAP folder failed after retries; continuing with next folder");
+                folder_errors.push(format!("{folder}: {error}"));
+                continue;
+            }
+        };
 
         if !send(ImapEvent::Folder {
             folder: folder.clone(),
@@ -695,9 +812,19 @@ fn run_worker(
                 );
             }
         }
+        let _ = session.logout();
+    }
+
+    if !folder_errors.is_empty() {
+        return Err(CoreError::protocol(
+            "IMAP",
+            format!(
+                "Не удалось синхронизировать папки: {}",
+                folder_errors.join("; ")
+            ),
+        ));
     }
     send(ImapEvent::Done);
-    session.logout().ok();
     Ok(())
 }
 
