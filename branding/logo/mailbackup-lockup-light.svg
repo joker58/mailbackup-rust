@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="200" viewBox="0 0 760 200" role="img" aria-labelledby="mbLockupLightTitle">
+  <title id="mbLockupLightTitle">MailBackup-Rust — light background lockup</title>
+  <defs>
+    <linearGradient id="mbNavyLight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0F2954"/>
+      <stop offset="1" stop-color="#081B3C"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(24 24) scale(0.296875)">
+    <rect x="4" y="4" width="504" height="504" rx="96" fill="url(#mbNavyLight)"/>
+    <rect x="96" y="150" width="320" height="194" rx="30" fill="#F5F8FF"/>
+    <g fill="none" stroke="#24488C" stroke-width="14">
+      <path d="M120 170 392 318"/>
+      <path d="M392 170 120 318"/>
+    </g>
+    <g fill="none" stroke="#5EEAD4" stroke-width="17">
+      <path d="M425.64 395.11A55 55 0 1 1 410.55 320.94"/>
+    </g>
+    <path d="M438.4 340.5 422.3 312.1 406.2 335Z" fill="#5EEAD4"/>
+  </g>
+
+  <text x="204" y="107" fill="#0F2954" font-family="'Segoe UI', Inter, Arial, sans-serif" font-size="74" font-weight="700" letter-spacing="-1.5">MailBackup</text>
+  <text x="207" y="145" fill="#0F766E" font-family="'Segoe UI', Inter, Arial, sans-serif" font-size="21" font-weight="700" letter-spacing="5.2">RUST</text>
+</svg>

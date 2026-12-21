@@ -178,6 +178,7 @@ link instead of failing.
 - [Database](docs/DATABASE.md)
 - [Testing](docs/TESTING.md)
 - [Windows server mode](docs/SERVER_MODE.md)
+- [Brand assets and logo sources](branding/README.md)
 
 ## License
 

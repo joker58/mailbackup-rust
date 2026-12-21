@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="mbMonoTitle">
+  <title id="mbMonoTitle">MailBackup-Rust monochrome symbol</title>
+  <desc id="mbMonoDesc">One-color line-art version of the envelope and sync arrow. The color comes from the surrounding currentColor value.</desc>
+
+  <g fill="none" stroke="currentColor" stroke-linejoin="round">
+    <rect x="96" y="150" width="320" height="194" rx="30" stroke-width="20"/>
+    <g stroke-width="16">
+      <path d="M120 170 392 318"/>
+      <path d="M392 170 120 318"/>
+    </g>
+    <path d="M425.64 395.11A55 55 0 1 1 410.55 320.94" stroke-width="19"/>
+  </g>
+  <path d="M438.4 340.5 422.3 312.1 406.2 335Z" fill="currentColor"/>
+</svg>
