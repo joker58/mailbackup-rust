@@ -60,8 +60,6 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           MAILBACKUP_GOOGLE_CLIENT_ID: ${{ vars.MAILBACKUP_GOOGLE_CLIENT_ID || secrets.MAILBACKUP_GOOGLE_CLIENT_ID }}
           MAILBACKUP_GOOGLE_CLIENT_SECRET: ${{ secrets.MAILBACKUP_GOOGLE_CLIENT_SECRET || vars.MAILBACKUP_GOOGLE_CLIENT_SECRET }}
         with:
@@ -92,7 +90,7 @@ jobs:
             - Encrypted-file secret vault is the default, with Windows service account compatibility.
 
             Artifacts: Windows MSI/NSIS; Linux DEB/AppImage/RPM.
-            Automatic updates use signed `latest.json`.
+            The app checks GitHub Releases for updates; signed `latest.json` manifests are used when published, with a fallback to the GitHub Releases API.
           releaseDraft: false
           prerelease: false
-          args: --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
+          args: --target ${{ matrix.target }}
