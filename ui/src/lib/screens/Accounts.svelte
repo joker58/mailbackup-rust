@@ -32,6 +32,88 @@
   let deleteArchive = $state(false);
   let fileInput: HTMLInputElement | undefined = $state();
   let importing = $state(false);
+  type SortKey = "email" | "provider" | "mailCount" | "mailBytes" | "lastBackup" | `kind:${DataKind}`;
+  const PAGE_SIZES = [10, 25, 50, 100];
+  let searchQuery = $state("");
+  let sortKey = $state<SortKey>("email");
+  let sortDir = $state<1 | -1>(1);
+  let page = $state(1);
+  let pageSize = $state(25);
+
+  const statusRank = (state: string) =>
+    state === "error" ? 4 : state === "running" ? 3 : state === "ok" ? 2 : state === "never" ? 1 : 0;
+
+  const filteredAccounts = $derived.by(() => {
+    const needle = searchQuery.trim().toLowerCase();
+    return $accounts.filter(
+      (view) => !needle || view.account.email.toLowerCase().includes(needle)
+    );
+  });
+
+  const sortedAccounts = $derived.by(() => {
+    const list = [...filteredAccounts];
+    list.sort((left, right) => {
+      let result = 0;
+      if (sortKey === "email") {
+        result = left.account.email.localeCompare(right.account.email);
+      } else if (sortKey === "provider") {
+        result = left.account.provider.localeCompare(right.account.provider);
+      } else if (sortKey === "mailCount") {
+        result = left.mail.count - right.mail.count;
+      } else if (sortKey === "mailBytes") {
+        result = left.mail.bytes - right.mail.bytes;
+      } else if (sortKey === "lastBackup") {
+        result =
+          (left.mail.lastBackupAt ? Date.parse(left.mail.lastBackupAt) : 0) -
+          (right.mail.lastBackupAt ? Date.parse(right.mail.lastBackupAt) : 0);
+      } else {
+        const kind = sortKey.slice(5) as DataKind;
+        result = statusRank(accountStatus(left, kind).state) - statusRank(accountStatus(right, kind).state);
+      }
+      if (result === 0) {
+        result = left.account.email.localeCompare(right.account.email);
+      }
+      return result * sortDir;
+    });
+    return list;
+  });
+
+  const pageCount = $derived(Math.max(1, Math.ceil(sortedAccounts.length / pageSize)));
+  const safePage = $derived(Math.min(Math.max(1, page), pageCount));
+  const pageStart = $derived((safePage - 1) * pageSize);
+  const pagedAccounts = $derived(sortedAccounts.slice(pageStart, pageStart + pageSize));
+  const firstShown = $derived(sortedAccounts.length === 0 ? 0 : pageStart + 1);
+  const lastShown = $derived(Math.min(pageStart + pagedAccounts.length, sortedAccounts.length));
+
+  function sortBy(key: SortKey) {
+    if (sortKey === key) {
+      sortDir = sortDir === 1 ? -1 : 1;
+    } else {
+      sortKey = key;
+      sortDir = 1;
+    }
+    page = 1;
+  }
+
+  function sortMark(key: SortKey): string {
+    return sortKey === key ? (sortDir === 1 ? " ↑" : " ↓") : "";
+  }
+
+  function ariaSort(key: SortKey): "ascending" | "descending" | "none" {
+    return sortKey === key ? (sortDir === 1 ? "ascending" : "descending") : "none";
+  }
+
+  function changePage(next: number) {
+    page = Math.min(Math.max(1, next), pageCount);
+  }
+
+  function changePageSize(event: Event) {
+    const value = Number((event.currentTarget as HTMLSelectElement).value);
+    if (Number.isFinite(value) && value > 0) {
+      pageSize = value;
+      page = 1;
+    }
+  }
 
   onMount(() => {
     void load();
@@ -215,23 +297,58 @@
     Импортируйте CSV/TSV или добавьте ящик вручную.
   </div>
 {:else}
+  <div class="toolbar" style="margin-bottom:12px">
+    <input
+      class="input accounts-search"
+      type="search"
+      placeholder="Поиск по email…"
+      aria-label="Поиск ящиков по email"
+      bind:value={searchQuery}
+      oninput={() => (page = 1)}
+    />
+    {#if searchQuery.trim()}
+      <span class="subtle">Найдено: {sortedAccounts.length} из {$accounts.length}</span>
+      <button class="btn btn-ghost btn-sm" type="button" onclick={() => { searchQuery = ""; page = 1; }}>
+        Сбросить
+      </button>
+    {/if}
+  </div>
   <div class="table-wrap">
     <table>
       <thead>
         <tr>
-          <th>{$t("common.email")}</th>
-          <th>{$t("common.provider")}</th>
-          <th>Писем</th>
-          <th>Объём писем</th>
-          <th>Последний бэкап</th>
+          <th aria-sort={ariaSort("email")}>
+            <button class="th-sort" type="button" onclick={() => sortBy("email")}>{$t("common.email")}{sortMark("email")}</button>
+          </th>
+          <th aria-sort={ariaSort("provider")}>
+            <button class="th-sort" type="button" onclick={() => sortBy("provider")}>{$t("common.provider")}{sortMark("provider")}</button>
+          </th>
+          <th aria-sort={ariaSort("mailCount")}>
+            <button class="th-sort" type="button" onclick={() => sortBy("mailCount")}>Писем{sortMark("mailCount")}</button>
+          </th>
+          <th aria-sort={ariaSort("mailBytes")}>
+            <button class="th-sort" type="button" onclick={() => sortBy("mailBytes")}>Объём писем{sortMark("mailBytes")}</button>
+          </th>
+          <th aria-sort={ariaSort("lastBackup")}>
+            <button class="th-sort" type="button" onclick={() => sortBy("lastBackup")}>Последний бэкап{sortMark("lastBackup")}</button>
+          </th>
           {#each DATA_KINDS as kind}
-            <th>{kindLabel(kind, $locale)}</th>
+            <th aria-sort={ariaSort(`kind:${kind}`)}>
+              <button class="th-sort" type="button" onclick={() => sortBy(`kind:${kind}`)}>
+                {kindLabel(kind, $locale)}{sortMark(`kind:${kind}`)}
+              </button>
+            </th>
           {/each}
           <th></th>
         </tr>
       </thead>
       <tbody>
-        {#each $accounts as view (view.account.id)}
+        {#if pagedAccounts.length === 0}
+          <tr>
+            <td colspan={DATA_KINDS.length + 6} class="subtle" style="padding:16px">Ящики с таким email не найдены</td>
+          </tr>
+        {/if}
+        {#each pagedAccounts as view (view.account.id)}
           <tr>
             <td>
               <div class="email">{view.account.email}</div>
@@ -274,6 +391,22 @@
         {/each}
       </tbody>
     </table>
+  </div>
+  <div class="toolbar accounts-pager">
+    <span class="muted">Показано {firstShown}–{lastShown} из {sortedAccounts.length}</span>
+    <div class="accounts-pager-controls">
+      <label class="accounts-page-size">
+        <span>На странице</span>
+        <select class="select" value={pageSize} onchange={changePageSize} aria-label="Ящиков на странице">
+          {#each PAGE_SIZES as size}
+            <option value={size}>{size}</option>
+          {/each}
+        </select>
+      </label>
+      <button class="btn btn-ghost btn-sm" type="button" disabled={safePage <= 1} onclick={() => changePage(safePage - 1)}>Назад</button>
+      <span class="muted">Страница {safePage} из {pageCount}</span>
+      <button class="btn btn-ghost btn-sm" type="button" disabled={safePage >= pageCount} onclick={() => changePage(safePage + 1)}>Вперёд</button>
+    </div>
   </div>
 {/if}
 
@@ -321,6 +454,49 @@
     <button class="btn btn-primary" type="button" onclick={savePasswords}>{$t("common.save")}</button>
   {/snippet}
 </Modal>
+
+<style>
+  .accounts-search {
+    max-width: 340px;
+  }
+  .accounts-pager {
+    justify-content: space-between;
+    margin-top: 12px;
+  }
+  .accounts-pager-controls {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .accounts-page-size {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .accounts-page-size .select {
+    width: auto;
+    padding: 5px 8px;
+  }
+  .th-sort {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 650;
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+    white-space: nowrap;
+  }
+  .th-sort:hover {
+    color: var(--accent);
+  }
+</style>
 
 <Modal open={deleteTarget !== null} title={$t("accounts.deleteTitle")} onclose={() => (deleteTarget = null)}>
   {#if deleteTarget}

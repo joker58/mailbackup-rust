@@ -41,6 +41,13 @@
   const account = $derived($accounts.find((view) => view.account.id === accountId) ?? null);
   const selectedItems = $derived(items.filter((item) => selected.includes(item.remoteId)));
 
+  function itemTitle(item: ArchiveItemSummary): string {
+    const subjectText = item.subject?.trim();
+    if (subjectText) return subjectText;
+    const filename = item.relativePath.split("/").pop()?.trim();
+    return filename || "Без темы";
+  }
+
   onMount(() => {
     void loadAccounts();
   });
@@ -441,7 +448,7 @@
               <td><input type="checkbox" checked={selected.includes(item.remoteId)} onchange={() => toggle(item.remoteId)} aria-label="Выбрать" /></td>
               <td>
                 <button class="link-button" type="button" onclick={() => openDetail(item)}>
-                  {item.subject ?? item.relativePath.split("/").pop()}
+                  {itemTitle(item)}
                 </button>
                 {#if item.hasAttachments}<span class="badge" style="margin-left:6px">вложение</span>{/if}
                 {#if item.legalHold}<span class="badge badge-warning" style="margin-left:6px">legal hold</span>{/if}
@@ -472,7 +479,7 @@
   </section>
 </div>
 
-<Modal open={detailOpen} title={detail?.subject ?? "Объект архива"} wide onclose={() => (detailOpen = false)}>
+<Modal open={detailOpen} title={detail ? itemTitle(detail.item) : "Объект архива"} wide onclose={() => (detailOpen = false)}>
   {#if detailLoading}
     <div class="empty">Загрузка…</div>
   {:else if detail}
