@@ -23,6 +23,7 @@
   let smtpPassword = $state("");
   let oauthSecret = $state("");
   let oauthConfigured = $state(false);
+  let builtinOAuthAvailable = $state(true);
   let s3Secret = $state("");
   let deletedDays = $state("");
   let nextRun = $state<string | null>(null);
@@ -64,6 +65,7 @@
     | "imap"
     | "about";
   let settingsTab = $state<SettingsTab>("general");
+  const usingCustomOAuth = $derived(Boolean(draft?.oauthClientId?.trim()));
 
   const weekdays = [
     { value: 1, label: "Пн" },
@@ -99,6 +101,7 @@
       rules = await api.listRetentionRules();
       lockConfigured = await api.appLockStatus();
       oauthConfigured = await api.oauthClientSecretPresent();
+      builtinOAuthAvailable = await api.oauthBuiltinClientAvailable();
       serviceDataDir = $appInfo?.dataDir ?? loaded.archiveDir;
       serviceArchiveDir = loaded.archiveDir;
       if ($appInfo?.os === "windows") {
@@ -387,6 +390,20 @@
     } finally {
       oauthImporting = false;
       input.value = "";
+    }
+  }
+
+  async function resetOAuthClient() {
+    if (!confirm($t("settings.oauthResetWarning"))) return;
+    try {
+      const reset = await api.resetOAuthClient();
+      settings.set(reset);
+      if (draft) draft.oauthClientId = reset.oauthClientId;
+      oauthConfigured = await api.oauthClientSecretPresent();
+      oauthSecret = "";
+      toast($t("settings.oauthResetDone"), "success");
+    } catch (cause) {
+      toast($t("settings.oauthResetFailed"), "error", String(cause));
     }
   }
 
@@ -893,64 +910,90 @@
     <div style="grid-column:1/-1;display:grid;gap:16px">
     <section class="card">
       <h2 class="card-title">{$t("settings.oauth")}</h2>
-      <div class="toolbar" style="margin-bottom:12px">
-        <button
-          class="btn"
-          type="button"
-          onclick={pickOAuthJson}
-          disabled={oauthImporting || saving}
-        >
-          {oauthImporting ? $t("settings.oauthImporting") : $t("settings.oauthImportJson")}
-        </button>
-        <input
-          type="file"
-          accept=".json,application/json"
-          bind:this={oauthFileInput}
-          onchange={onOAuthJson}
-          style="display:none"
-        />
-      </div>
-      <div class="field">
-        <label for="oauth-client-id">{$t("settings.oauthClientId")}</label>
-        <input
-          id="oauth-client-id"
-          class="input"
-          bind:value={draft.oauthClientId}
-          placeholder="1234567890-abc.apps.googleusercontent.com"
-        />
-      </div>
-      <div class="secret-row">
-        <div class="field">
-          <label for="oauth-client-secret">{$t("settings.oauthClientSecret")}</label>
+      {#if usingCustomOAuth}
+        <div class="toolbar" style="margin-bottom:10px">
+          <span class="badge badge-partial">{$t("settings.oauthCustomActive")}</span>
+        </div>
+      {:else if builtinOAuthAvailable}
+        <div class="hint" style="margin-bottom:10px">{$t("settings.oauthBuiltin")}</div>
+      {:else}
+        <div class="warning" style="margin-bottom:10px">
+          {$t("settings.oauthBuiltinUnavailable")}
+        </div>
+      {/if}
+      <details class="oauth-advanced" open={usingCustomOAuth}>
+        <summary>{$t("settings.oauthCustom")}</summary>
+        <div class="toolbar" style="margin-bottom:12px">
+          <button
+            class="btn"
+            type="button"
+            onclick={pickOAuthJson}
+            disabled={oauthImporting || saving}
+          >
+            {oauthImporting ? $t("settings.oauthImporting") : $t("settings.oauthImportJson")}
+          </button>
           <input
-            id="oauth-client-secret"
-            class="input"
-            type="password"
-            bind:value={oauthSecret}
-            autocomplete="new-password"
-            placeholder={oauthConfigured
-              ? $t("settings.oauthSecretPlaceholderSaved")
-              : $t("settings.oauthSecretPlaceholder")}
+            type="file"
+            accept=".json,application/json"
+            bind:this={oauthFileInput}
+            onchange={onOAuthJson}
+            style="display:none"
           />
         </div>
-        <button
-          class="btn"
-          type="button"
-          onclick={saveOAuthSecret}
-          disabled={!oauthSecret.trim()}
-        >
-          {$t("settings.oauthSaveSecret")}
-        </button>
-      </div>
-      <div class="toolbar" style="margin-top:8px">
-        <span class="badge {oauthConfigured ? "badge-success" : "badge-partial"}">
-          {oauthConfigured ? $t("settings.oauthSecretSaved") : $t("settings.oauthSecretMissing")}
-        </span>
-        <span class="hint">
-          {oauthConfigured ? $t("settings.oauthConfigured") : $t("settings.oauthNotConfigured")}
-        </span>
-      </div>
-      <div class="hint" style="margin-top:6px">{$t("settings.oauthHint")}</div>
+        <div class="field">
+          <label for="oauth-client-id">{$t("settings.oauthClientId")}</label>
+          <input
+            id="oauth-client-id"
+            class="input"
+            bind:value={draft.oauthClientId}
+            placeholder="1234567890-abc.apps.googleusercontent.com"
+          />
+        </div>
+        <div class="secret-row">
+          <div class="field">
+            <label for="oauth-client-secret">{$t("settings.oauthClientSecret")}</label>
+            <input
+              id="oauth-client-secret"
+              class="input"
+              type="password"
+              bind:value={oauthSecret}
+              autocomplete="new-password"
+              placeholder={oauthConfigured
+                ? $t("settings.oauthSecretPlaceholderSaved")
+                : $t("settings.oauthSecretPlaceholder")}
+            />
+          </div>
+          <button
+            class="btn"
+            type="button"
+            onclick={saveOAuthSecret}
+            disabled={!oauthSecret.trim()}
+          >
+            {$t("settings.oauthSaveSecret")}
+          </button>
+        </div>
+        <div class="toolbar" style="margin-top:8px">
+          <span class="badge {oauthConfigured ? "badge-success" : "badge-partial"}">
+            {oauthConfigured ? $t("settings.oauthSecretSaved") : $t("settings.oauthSecretMissing")}
+          </span>
+          <span class="hint">
+            {oauthConfigured ? $t("settings.oauthConfigured") : $t("settings.oauthNotConfigured")}
+          </span>
+        </div>
+        <div class="hint" style="margin-top:6px">{$t("settings.oauthHint")}</div>
+        {#if usingCustomOAuth}
+          <div class="toolbar" style="margin-top:12px">
+            <button
+              class="btn btn-danger"
+              type="button"
+              onclick={resetOAuthClient}
+              disabled={saving || oauthImporting}
+            >
+              {$t("settings.oauthReset")}
+            </button>
+          </div>
+        {/if}
+      </details>
     </section>
 
     <section class="card">

@@ -89,6 +89,9 @@ jobs:
           npm ci
           npm --prefix ui ci
       - name: Build application
+        env:
+          MAILBACKUP_GOOGLE_CLIENT_ID: ${{ vars.MAILBACKUP_GOOGLE_CLIENT_ID || secrets.MAILBACKUP_GOOGLE_CLIENT_ID }}
+          MAILBACKUP_GOOGLE_CLIENT_SECRET: ${{ secrets.MAILBACKUP_GOOGLE_CLIENT_SECRET || vars.MAILBACKUP_GOOGLE_CLIENT_SECRET }}
         run: npm run build
       - name: Upload bundles
         uses: actions/upload-artifact@v4
@@ -128,4 +131,3 @@ jobs:
           name: ${{ matrix.artifact }}
           path: target/release/${{ matrix.artifact }}
           if-no-files-found: error
-

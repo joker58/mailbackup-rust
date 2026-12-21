@@ -421,6 +421,13 @@ pub async fn oauth_client_secret_present(state: State<'_, DesktopState>) -> Resu
 }
 
 #[tauri::command]
+pub async fn oauth_builtin_client_available(
+    state: State<'_, DesktopState>,
+) -> Result<bool, String> {
+    Ok(state.service.oauth_builtin_client_available())
+}
+
+#[tauri::command]
 pub async fn set_oauth_client_secret(
     state: State<'_, DesktopState>,
     secret: Option<String>,
@@ -441,6 +448,16 @@ pub async fn import_oauth_client_json(
         .service
         .clone()
         .import_google_oauth_client_json(&content)
+        .await
+        .map_err(error)
+}
+
+#[tauri::command]
+pub async fn reset_oauth_client(state: State<'_, DesktopState>) -> Result<Settings, String> {
+    state
+        .service
+        .clone()
+        .clear_google_oauth_override()
         .await
         .map_err(error)
 }

@@ -89,10 +89,13 @@ export const api = {
     guard(invoke<void>("connect_gmail_oauth", { accountId })),
   oauthClientSecretPresent: () =>
     guard(invoke<boolean>("oauth_client_secret_present")),
+  oauthBuiltinClientAvailable: () =>
+    guard(invoke<boolean>("oauth_builtin_client_available")),
   setOAuthClientSecret: (secret: string | null) =>
     guard(invoke<void>("set_oauth_client_secret", { secret })),
   importOAuthClientJson: (content: string) =>
     guard(invoke<Settings>("import_oauth_client_json", { content })),
+  resetOAuthClient: () => guard(invoke<Settings>("reset_oauth_client")),
   appLockStatus: () => guard(invoke<boolean>("app_lock_status")),
   configureAppLock: (enabled: boolean, timeoutMinutes: number, password: string | null) =>
     guard(

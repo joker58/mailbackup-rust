@@ -59,8 +59,9 @@ can be mirrored to S3-compatible storage.
 - CardDAV contacts and CalDAV calendars with standards-based discovery
   (`/.well-known/caldav`, `/.well-known/carddav`).
 - WebDAV file backup, including Yandex Disk REST mode.
-- Gmail IMAP with OAuth 2.0 (XOAUTH2) and automatic refresh-token rotation;
-  see [docs/OAUTH_GMAIL.md](docs/OAUTH_GMAIL.md).
+- Gmail IMAP with OAuth 2.0 (XOAUTH2), PKCE and automatic access-token
+  refresh; a built-in MailBackup-Rust Desktop OAuth client means no Google
+  Cloud setup is normally required. See [docs/OAUTH_GMAIL.md](docs/OAUTH_GMAIL.md).
 - Contacts and calendar snapshots, restore and integrity checks.
 
 ### Archive and recovery
@@ -101,8 +102,13 @@ can be mirrored to S3-compatible storage.
 The built-in **IMAP directory** is available in the account form and in
 **Settings → IMAP directory**. Selecting a provider fills in the IMAP host,
 port and encryption. Gmail accounts can sign in with OAuth 2.0 (no app password
-needed) — configure a Google OAuth client once in Settings and click
-**Sign in with Google** in the account form. Outlook/Microsoft 365 may still
+needed): the app uses its built-in MailBackup-Rust OAuth client, so normally
+you just click **Sign in with Google** in the account form. A custom OAuth
+client remains available under **Settings → Mail & notifications → Custom OAuth
+client (advanced)** for migration or separate Google Cloud projects. While the
+developer project is in Google Testing status, only its Test users can sign in
+and refresh tokens are limited to about seven days; public distribution
+requires Google restricted-scope verification. Outlook/Microsoft 365 may still
 require an app password or a tenant-approved OAuth setup.
 
 ## Languages

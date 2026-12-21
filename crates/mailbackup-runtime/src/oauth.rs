@@ -1,9 +1,10 @@
-//! Google OAuth 2.0 for Gmail IMAP (installed-app loopback flow).
+//! Google OAuth 2.0 for Gmail IMAP (installed-app loopback flow with PKCE).
 //!
-//! The OAuth client ID is stored in settings and the client secret in the
-//! configured secret store. Each Gmail account stores its refresh token in the
-//! existing `mail` secret slot; access tokens are short-lived and are obtained
-//! on demand before opening an IMAP session.
+//! The default OAuth client is embedded in the application. A per-install
+//! custom client can still override it for migration/advanced use. Each Gmail
+//! account stores its own refresh token in the existing `mail` secret slot;
+//! access tokens are short-lived and are obtained on demand before opening an
+//! IMAP session.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -19,7 +20,9 @@ const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_IMAP_SCOPE: &str = "openid email https://mail.google.com/";
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
 
-#[derive(Debug, Deserialize)]
+// Deliberately no `Debug`: this struct can contain access, refresh and ID
+// tokens which must never be written to logs.
+#[derive(Deserialize)]
 pub struct TokenResponse {
     #[serde(default)]
     pub access_token: String,
@@ -33,6 +36,27 @@ pub struct TokenResponse {
     pub error: Option<String>,
     #[serde(default)]
     pub error_description: Option<String>,
+}
+
+/// Generates a high-entropy PKCE `code_verifier` (43–128 unreserved chars).
+pub fn generate_code_verifier() -> String {
+    use base64::Engine;
+    use rand::RngCore;
+
+    let mut bytes = [0_u8; 48];
+    let mut rng = rand::rngs::OsRng;
+    rng.fill_bytes(&mut bytes);
+    // Base64URL without padding yields 64 unreserved characters.
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// PKCE S256 code challenge: base64url(SHA-256(verifier)).
+pub fn code_challenge_s256(verifier: &str) -> String {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(verifier.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
 }
 
 /// Reads the `email` claim from an ID token returned directly by Google's
@@ -111,6 +135,7 @@ pub fn authorization_url(
     client_id: &str,
     redirect_uri: &str,
     state: &str,
+    code_challenge: &str,
     email: &str,
 ) -> Result<String> {
     let mut url = Url::parse(GOOGLE_AUTH_URL)
@@ -122,6 +147,8 @@ pub fn authorization_url(
         .append_pair("scope", GOOGLE_IMAP_SCOPE)
         .append_pair("access_type", "offline")
         .append_pair("prompt", "consent")
+        .append_pair("code_challenge", code_challenge)
+        .append_pair("code_challenge_method", "S256")
         .append_pair("include_granted_scopes", "true")
         .append_pair("login_hint", email)
         .append_pair("state", state);
@@ -188,21 +215,61 @@ async fn token_request(form: &[(&str, &str)]) -> Result<TokenResponse> {
     Ok(parsed)
 }
 
+/// Builds the authorization-code exchange form with PKCE and an optional
+/// public client secret.
+fn exchange_form<'a>(
+    client_id: &'a str,
+    client_secret: Option<&'a str>,
+    code: &'a str,
+    code_verifier: &'a str,
+    redirect_uri: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    let mut form = vec![
+        ("client_id", client_id),
+        ("code", code),
+        ("code_verifier", code_verifier),
+        ("grant_type", "authorization_code"),
+        ("redirect_uri", redirect_uri),
+    ];
+    if let Some(client_secret) = client_secret
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        form.push(("client_secret", client_secret));
+    }
+    form
+}
+
+/// Builds the refresh-token form with an optional public client secret.
+fn refresh_form<'a>(
+    client_id: &'a str,
+    client_secret: Option<&'a str>,
+    refresh_token: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    let mut form = vec![
+        ("client_id", client_id),
+        ("refresh_token", refresh_token),
+        ("grant_type", "refresh_token"),
+    ];
+    if let Some(client_secret) = client_secret
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        form.push(("client_secret", client_secret));
+    }
+    form
+}
+
 /// Exchanges a one-time authorization code for tokens.
 pub async fn exchange_code(
     client_id: &str,
-    client_secret: &str,
+    client_secret: Option<&str>,
     code: &str,
+    code_verifier: &str,
     redirect_uri: &str,
 ) -> Result<TokenResponse> {
-    let response = token_request(&[
-        ("client_id", client_id),
-        ("client_secret", client_secret),
-        ("code", code),
-        ("grant_type", "authorization_code"),
-        ("redirect_uri", redirect_uri),
-    ])
-    .await?;
+    let form = exchange_form(client_id, client_secret, code, code_verifier, redirect_uri);
+    let response = token_request(&form).await?;
     if response.access_token.is_empty() {
         return Err(CoreError::protocol(
             "OAuth",
@@ -215,16 +282,11 @@ pub async fn exchange_code(
 /// Obtains a short-lived access token from a stored refresh token.
 pub async fn refresh_access_token(
     client_id: &str,
-    client_secret: &str,
+    client_secret: Option<&str>,
     refresh_token: &str,
 ) -> Result<String> {
-    let response = token_request(&[
-        ("client_id", client_id),
-        ("client_secret", client_secret),
-        ("refresh_token", refresh_token),
-        ("grant_type", "refresh_token"),
-    ])
-    .await?;
+    let form = refresh_form(client_id, client_secret, refresh_token);
+    let response = token_request(&form).await?;
     if response.access_token.is_empty() {
         return Err(CoreError::protocol(
             "OAuth",
@@ -288,7 +350,7 @@ fn callback_params(target: &str) -> Option<HashMap<String, String>> {
 /// returns.
 pub async fn authorize_google<F>(
     client_id: &str,
-    client_secret: &str,
+    client_secret: Option<&str>,
     email: &str,
     open_browser: F,
 ) -> Result<TokenResponse>
@@ -312,7 +374,9 @@ where
         .port();
     let redirect_uri = format!("http://127.0.0.1:{port}");
     let state = uuid::Uuid::new_v4().to_string();
-    let auth_url = authorization_url(client_id, &redirect_uri, &state, email)?;
+    let code_verifier = generate_code_verifier();
+    let code_challenge = code_challenge_s256(&code_verifier);
+    let auth_url = authorization_url(client_id, &redirect_uri, &state, &code_challenge, email)?;
     open_browser(&auth_url).map_err(|error| {
         CoreError::config(format!(
             "Не удалось открыть браузер для входа через Google: {error}"
@@ -402,7 +466,15 @@ where
             .await;
             continue;
         };
-        return match exchange_code(client_id, client_secret, code, &redirect_uri).await {
+        return match exchange_code(
+            client_id,
+            client_secret,
+            code,
+            &code_verifier,
+            &redirect_uri,
+        )
+        .await
+        {
             Ok(tokens) => {
                 write_response(
                     &mut stream,
@@ -437,6 +509,7 @@ mod tests {
             "client-id.apps.googleusercontent.com",
             "http://127.0.0.1:43210",
             "state-value",
+            "challenge-value",
             "user@gmail.com",
         )
         .expect("url");
@@ -463,11 +536,68 @@ mod tests {
             Some("offline")
         );
         assert_eq!(params.get("prompt").map(String::as_str), Some("consent"));
+        assert_eq!(
+            params.get("code_challenge").map(String::as_str),
+            Some("challenge-value")
+        );
+        assert_eq!(
+            params.get("code_challenge_method").map(String::as_str),
+            Some("S256")
+        );
         assert_eq!(params.get("state").map(String::as_str), Some("state-value"));
         assert_eq!(
             params.get("login_hint").map(String::as_str),
             Some("user@gmail.com")
         );
+    }
+
+    #[test]
+    fn pkce_challenge_matches_rfc7636_vector() {
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            code_challenge_s256(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn generated_code_verifier_is_valid_and_unique() {
+        let first = generate_code_verifier();
+        let second = generate_code_verifier();
+        assert!(!first.is_empty());
+        assert!((43..=128).contains(&first.len()));
+        assert_ne!(first, second);
+        assert!(first
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~')));
+    }
+
+    #[test]
+    fn exchange_form_always_contains_pkce_verifier() {
+        let form = exchange_form(
+            "client-id",
+            None,
+            "auth-code",
+            "verifier",
+            "http://127.0.0.1:1234",
+        );
+        assert!(form.contains(&("code_verifier", "verifier")));
+        assert!(!form.iter().any(|(name, _)| *name == "client_secret"));
+    }
+
+    #[test]
+    fn exchange_and_refresh_forms_add_optional_public_secret() {
+        let exchange = exchange_form(
+            "client-id",
+            Some("public-client-secret"),
+            "auth-code",
+            "verifier",
+            "http://127.0.0.1:1234",
+        );
+        assert!(exchange.contains(&("client_secret", "public-client-secret")));
+        let refresh = refresh_form("client-id", Some("public-client-secret"), "refresh-token");
+        assert!(refresh.contains(&("client_secret", "public-client-secret")));
+        assert!(refresh.contains(&("grant_type", "refresh_token")));
     }
 
     #[test]

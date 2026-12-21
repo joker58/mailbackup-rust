@@ -136,6 +136,7 @@ impl AppService {
             scheduler: Mutex::new(None),
             next_run: RwLock::new(None),
         });
+        service.migrate_equivalent_custom_oauth_client().await?;
         Ok(service)
     }
 
@@ -1328,6 +1329,12 @@ impl AppService {
             .unwrap_or(false)
     }
 
+    /// True when this binary was built with the built-in MailBackup-Rust
+    /// Google OAuth client (build-time ID supplied by the developer/CI).
+    pub fn oauth_builtin_client_available(&self) -> bool {
+        crate::oauth_client::builtin_google_client_configured()
+    }
+
     /// Stores the Google "Desktop app" OAuth client secret in the global
     /// secret slot. It is never written to SQLite or returned to the UI.
     pub async fn set_oauth_client_secret(&self, secret: Option<String>) -> Result<()> {
@@ -1344,8 +1351,9 @@ impl AppService {
     }
 
     /// Imports a Google `client_secret_*.json` file (Desktop app OAuth client):
-    /// stores the public Client ID in settings and the Client Secret in the
-    /// configured secret vault. The returned settings contain no secret.
+    /// stores a per-install custom Client ID in settings and the public Client
+    /// Secret in the configured secret vault. The returned settings contain no
+    /// secret. Existing custom configurations keep using that client.
     pub async fn import_google_oauth_client_json(
         self: &Arc<Self>,
         content: &str,
@@ -1359,33 +1367,87 @@ impl AppService {
         Ok(saved)
     }
 
-    async fn google_oauth_client(&self) -> Result<(String, String)> {
+    /// Removes the per-install custom OAuth client and returns to the embedded
+    /// MailBackup-Rust client. Refresh tokens issued to the old client are
+    /// client-bound, so affected Gmail accounts need a new sign-in.
+    pub async fn clear_google_oauth_override(self: &Arc<Self>) -> Result<Settings> {
+        let mut settings = self.settings().await;
+        settings.oauth_client_id.clear();
+        let saved = self.save_settings(settings).await?;
+        self.set_oauth_client_secret(None).await?;
+        Ok(saved)
+    }
+
+    /// Resolves the OAuth client: an explicit per-install custom client when
+    /// configured, otherwise the embedded developer client (or a developer's
+    /// compile-time override).
+    async fn google_oauth_client(&self) -> Result<crate::oauth_client::OAuthClient> {
         let client_id = self.settings().await.oauth_client_id.trim().to_string();
-        if client_id.is_empty() {
+        if !client_id.is_empty() {
+            let client_secret = self
+                .secrets
+                .get(&SecretKey::new(0, SecretKind::OAuthClient))
+                .await?
+                .map(|value| value.expose().to_string());
+            return crate::oauth_client::custom_google_client(client_id, client_secret);
+        }
+        let client = crate::oauth_client::embedded_google_client();
+        if client.client_id.trim().is_empty() {
             return Err(CoreError::config(
-                "Не задан Google OAuth Client ID. Укажите его в «Настройки» → «OAuth 2.0 (Gmail)» и сохраните настройки.",
+                "В сборку не встроен Google OAuth Client ID. Соберите приложение с MAILBACKUP_GOOGLE_CLIENT_ID.",
             ));
         }
-        let client_secret = self
+        Ok(client)
+    }
+
+    /// If a legacy per-install override is identical to the embedded developer
+    /// client, switch to the embedded client and remove the redundant vault
+    /// entry. Refresh tokens are issued to the same Client ID, so no re-sign-in
+    /// is needed. A genuinely different custom client is preserved.
+    async fn migrate_equivalent_custom_oauth_client(self: &Arc<Self>) -> Result<()> {
+        let mut settings = self.settings().await;
+        if settings.oauth_client_id.trim().is_empty() {
+            return Ok(());
+        }
+        let embedded = crate::oauth_client::embedded_google_client();
+        if !settings
+            .oauth_client_id
+            .trim()
+            .eq_ignore_ascii_case(embedded.client_id.trim())
+        {
+            return Ok(());
+        }
+        let stored_secret = self
             .secrets
             .get(&SecretKey::new(0, SecretKind::OAuthClient))
             .await?
             .map(|value| value.expose().to_string())
             .unwrap_or_default();
-        if client_secret.trim().is_empty() {
-            return Err(CoreError::config(
-                "Не задан Google OAuth Client Secret. Введите его в «Настройки» → «OAuth 2.0 (Gmail)» и нажмите «Сохранить секрет».",
-            ));
+        let equivalent = match (stored_secret.trim(), embedded.client_secret.as_deref()) {
+            ("", None) => true,
+            (stored, Some(embedded)) => stored == embedded.trim(),
+            _ => false,
+        };
+        if !equivalent {
+            return Ok(());
         }
-        Ok((client_id, client_secret))
+        settings.oauth_client_id.clear();
+        self.save_settings(settings).await?;
+        let _ = self.set_oauth_client_secret(None).await;
+        tracing::info!("OAuth override matches built-in client; using built-in client");
+        Ok(())
     }
 
     /// Exchanges an account refresh token for a short-lived IMAP access token.
     pub(crate) async fn oauth_mail_credential(&self, refresh_token: &str) -> Result<SecretString> {
-        let (client_id, client_secret) = self.google_oauth_client().await?;
-        crate::oauth::refresh_access_token(&client_id, &client_secret, refresh_token)
-            .await
-            .map(SecretString::new)
+        let client = self.google_oauth_client().await?;
+        crate::oauth::refresh_access_token(
+            &client.client_id,
+            client.client_secret.as_deref(),
+            refresh_token,
+        )
+        .await
+        .map(SecretString::new)
     }
 
     /// Starts the installed-app loopback flow, stores the returned refresh
@@ -1409,10 +1471,10 @@ impl AppService {
                 "OAuth 2.0 пока поддерживается только для Gmail.",
             ));
         }
-        let (client_id, client_secret) = self.google_oauth_client().await?;
+        let client = self.google_oauth_client().await?;
         let tokens = crate::oauth::authorize_google(
-            &client_id,
-            &client_secret,
+            &client.client_id,
+            client.client_secret.as_deref(),
             &account.email,
             open_browser,
         )

@@ -1021,6 +1021,20 @@ tbody tr.clickable:hover {
   margin-bottom: 16px;
 }
 
+.oauth-advanced {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.oauth-advanced > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+
 .secret-row {
   display: grid;
   grid-template-columns: 1fr auto;
