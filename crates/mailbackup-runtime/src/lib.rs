@@ -17,6 +17,7 @@ pub mod os_schedule;
 pub mod paths;
 pub mod restore;
 mod run_lock;
+pub mod run_report;
 pub mod s3;
 pub mod service;
 pub mod verify;

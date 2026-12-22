@@ -29,6 +29,7 @@ use crate::notify::SmtpNotifier;
 use crate::os_schedule;
 use crate::paths::AppPaths;
 use crate::run_lock::RunLock;
+use crate::run_report::{render_run_report, RunReport};
 
 struct ActiveRunState {
     trigger: RunTrigger,
@@ -723,6 +724,7 @@ impl AppService {
         token: CancellationToken,
     ) {
         let settings = self.settings().await;
+        let accounts_total = accounts.len() as i64;
         tracing::info!(
             run_id = %run_id,
             accounts = accounts.len(),
@@ -862,8 +864,17 @@ impl AppService {
             accounts_failed: failed,
             stats: stats.clone(),
         });
-        self.notify_run(&run_id, trigger, status, &stats, error.as_deref())
-            .await;
+        self.notify_run(
+            &run_id,
+            trigger,
+            status,
+            &stats,
+            error.as_deref(),
+            accounts_total,
+            done,
+            failed,
+        )
+        .await;
     }
 
     async fn run_backup_account(
@@ -1297,6 +1308,9 @@ impl AppService {
         status: RunStatus,
         stats: &RunStats,
         error: Option<&str>,
+        accounts_total: i64,
+        accounts_done: i64,
+        accounts_failed: i64,
     ) {
         let settings = self.settings().await;
         if !settings.smtp.enabled {
@@ -1319,20 +1333,47 @@ impl AppService {
             Ok(Some(secret)) => secret.expose().to_string(),
             _ => String::new(),
         };
+        let details = self.db.run_details(run_id).await.ok();
+        let run = details.as_ref().map(|details| &details.run);
+        let accounts = details
+            .as_ref()
+            .map(|details| details.accounts.as_slice())
+            .unwrap_or(&[]);
+        let report = RunReport {
+            run_id,
+            trigger: run.map(|run| run.trigger).unwrap_or(trigger),
+            status: run.map(|run| run.status).unwrap_or(status),
+            started_at: run.map(|run| run.started_at).unwrap_or_else(Utc::now),
+            finished_at: run.and_then(|run| run.finished_at),
+            accounts_total: run.map(|run| run.accounts_total).unwrap_or(accounts_total),
+            accounts_done: run.map(|run| run.accounts_done).unwrap_or(accounts_done),
+            accounts_failed: run
+                .map(|run| run.accounts_failed)
+                .unwrap_or(accounts_failed),
+            stats: run
+                .and_then(|run| run.stats.clone())
+                .unwrap_or_else(|| stats.clone()),
+            error: run.and_then(|run| run.error.as_deref()).or(error),
+            accounts,
+            archive_dir: Some(settings.archive_dir.as_path()),
+            next_run: if settings.schedule.enabled {
+                scheduled_next(&settings.schedule)
+            } else {
+                None
+            },
+            schedule_enabled: settings.schedule.enabled,
+            generated_at: Utc::now(),
+        };
+        let rendered = render_run_report(&report);
         let notifier = SmtpNotifier::new(settings.smtp.clone(), password);
-        let subject = format!("MailBackup-Rust: {:?} ({run_id})", status);
-        let body = format!(
-            "Запуск: {run_id}\nТриггер: {trigger:?}\nСтатус: {:?}\nПисем: {}\nФайлов: {}\n\
-             Контактов: {}\nСобытий: {}\nОшибок: {}\n{}",
-            status,
-            stats.mail_items,
-            stats.files,
-            stats.contacts,
-            stats.calendar,
-            stats.errors,
-            error.unwrap_or("")
-        );
-        if let Err(error) = mailbackup_core::Notifier::notify(&notifier, &subject, &body).await {
+        if let Err(error) = mailbackup_core::Notifier::notify_html(
+            &notifier,
+            &rendered.subject,
+            &rendered.plain,
+            &rendered.html,
+        )
+        .await
+        {
             tracing::warn!(%error, "Не удалось отправить SMTP-уведомление");
         }
     }

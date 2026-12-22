@@ -183,4 +183,11 @@ pub trait RestoreTarget: Send + Sync {
 #[async_trait]
 pub trait Notifier: Send + Sync {
     async fn notify(&self, subject: &str, body: &str) -> Result<()>;
+
+    /// Send a message with both a plain-text and an HTML representation.
+    /// Notifiers that only support plain text keep working via the default.
+    async fn notify_html(&self, subject: &str, plain: &str, html: &str) -> Result<()> {
+        let _ = html;
+        self.notify(subject, plain).await
+    }
 }
