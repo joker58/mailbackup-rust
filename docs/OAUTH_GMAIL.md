@@ -1,5 +1,7 @@
 # Gmail OAuth 2.0 (IMAP)
 
+Пошаговая инструкция для пользователя: [Как добавить учетную запись Gmail в MailBackup-Rust](ADD_GMAIL_ACCOUNT.md).
+
 MailBackup-Rust collects Gmail through OAuth 2.0 without an app password. The
 desktop app uses Google's installed-app loopback flow with PKCE (S256) and
 authenticates IMAP with SASL XOAUTH2. A short-lived access token is obtained

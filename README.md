@@ -198,6 +198,8 @@ link instead of failing.
 
 ## Documentation
 
+- [Как добавить учетную запись Gmail](docs/ADD_GMAIL_ACCOUNT.md) (in Russian)
+- [Gmail OAuth 2.0 (IMAP)](docs/OAUTH_GMAIL.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Archive format](docs/ARCHIVE_FORMAT.md)
 - [Database](docs/DATABASE.md)
