@@ -130,6 +130,16 @@ pub trait BackupSink: Send + Sync {
         Ok(())
     }
 
+    /// Batch form of [`BackupSink::update_flags`] for servers that return
+    /// many flag records in one FETCH response. Stores may override this to
+    /// avoid one database round-trip per message.
+    async fn update_flags_batch(&self, updates: &[(String, Vec<String>)]) -> Result<()> {
+        for (remote_id, flags) in updates {
+            self.update_flags(remote_id, flags).await?;
+        }
+        Ok(())
+    }
+
     /// Mark previously stored items that were absent from a complete remote
     /// enumeration. Returns the number of affected rows.
     async fn mark_missing(&self, _seen_remote_ids: &HashSet<String>) -> Result<u64> {

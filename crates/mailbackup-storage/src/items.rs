@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
 use sqlx::{QueryBuilder, Row, Sqlite};
@@ -237,6 +237,74 @@ impl Database {
         .await
         .map_err(db_err)?;
         Ok(())
+    }
+
+    /// Applies IMAP flag changes for one FETCH batch in a single transaction.
+    /// Existing metadata is loaded once per chunk and unchanged messages are
+    /// skipped instead of issuing a SELECT and UPDATE for every UID.
+    pub async fn update_flags_batch(
+        &self,
+        account_id: AccountId,
+        kind: DataKind,
+        updates: &[(String, Vec<String>)],
+    ) -> Result<usize> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let now = ts(Utc::now());
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        let mut changed = 0_usize;
+        for chunk in updates.chunks(400) {
+            let mut query = QueryBuilder::<Sqlite>::new(
+                "SELECT remote_id, meta_json FROM archive_items WHERE account_id = ",
+            );
+            query.push_bind(account_id);
+            query.push(" AND kind = ").push_bind(kind.as_str());
+            query.push(" AND remote_id IN (");
+            {
+                let mut separated = query.separated(", ");
+                for (remote_id, _) in chunk {
+                    separated.push_bind(remote_id);
+                }
+            }
+            query.push(")");
+            let rows = query.build().fetch_all(&mut *tx).await.map_err(db_err)?;
+            let existing: HashMap<String, String> = rows
+                .iter()
+                .map(|row| {
+                    (
+                        row.get::<String, _>("remote_id"),
+                        row.get::<String, _>("meta_json"),
+                    )
+                })
+                .collect();
+            for (remote_id, flags) in chunk {
+                let Some(meta_json) = existing.get(remote_id) else {
+                    continue;
+                };
+                let mut meta: EntryMeta = serde_json::from_str(meta_json).unwrap_or_default();
+                if meta.flags == *flags {
+                    continue;
+                }
+                meta.flags = flags.clone();
+                let new_meta = serde_json::to_string(&meta)?;
+                sqlx::query(
+                    "UPDATE archive_items SET meta_json = ?, last_seen_at = ? \
+                     WHERE account_id = ? AND kind = ? AND remote_id = ?",
+                )
+                .bind(new_meta)
+                .bind(&now)
+                .bind(account_id)
+                .bind(kind.as_str())
+                .bind(remote_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                changed += 1;
+            }
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(changed)
     }
 
     pub async fn list_items(
@@ -665,5 +733,72 @@ mod tests {
             .await
             .expect("list");
         assert!(items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn update_flags_batch_skips_unchanged_and_unknown_items() {
+        let db = Database::open_memory().await.expect("db");
+        let draft = mailbackup_core::AccountDraft {
+            email: "flags@example.org".into(),
+            display_name: None,
+            provider: Some(mailbackup_core::Provider::Generic),
+            enabled: true,
+            imap: mailbackup_core::ImapConfig::default(),
+            webdav: Default::default(),
+            files_mode: Default::default(),
+            caldav: Default::default(),
+            carddav: Default::default(),
+            secrets: Default::default(),
+        };
+        db.save_account(&draft).await.expect("account");
+        let account_id = account(&db).await;
+        for (remote_id, flags) in [("INBOX/1#3", vec!["\\Seen"]), ("INBOX/2#3", vec!["\\Seen"])] {
+            let item = NewItem {
+                remote_id: remote_id.into(),
+                scope: "INBOX".into(),
+                relative_path: format!("mail/INBOX/{remote_id}.eml"),
+                sha256: remote_id.into(),
+                size_bytes: 1,
+                revision: None,
+                meta: EntryMeta {
+                    flags: flags.into_iter().map(str::to_string).collect(),
+                    ..Default::default()
+                },
+            };
+            db.upsert_item(account_id, DataKind::Mail, &item)
+                .await
+                .expect("insert");
+        }
+
+        let changed = db
+            .update_flags_batch(
+                account_id,
+                DataKind::Mail,
+                &[
+                    (
+                        "INBOX/1#3".into(),
+                        vec!["\\Seen".into(), "\\Flagged".into()],
+                    ),
+                    ("INBOX/2#3".into(), vec!["\\Seen".into()]),
+                    ("INBOX/3#3".into(), vec!["\\Seen".into()]),
+                ],
+            )
+            .await
+            .expect("batch update");
+        assert_eq!(changed, 1);
+        let items = db
+            .list_items(account_id, Some(DataKind::Mail), true)
+            .await
+            .expect("list");
+        let first = items
+            .iter()
+            .find(|item| item.remote_id == "INBOX/1#3")
+            .expect("first");
+        assert_eq!(first.meta.flags, vec!["\\Seen", "\\Flagged"]);
+        let second = items
+            .iter()
+            .find(|item| item.remote_id == "INBOX/2#3")
+            .expect("second");
+        assert_eq!(second.meta.flags, vec!["\\Seen"]);
     }
 }

@@ -413,6 +413,13 @@ impl BackupSink for ArchiveSink {
         Ok(())
     }
 
+    async fn update_flags_batch(&self, updates: &[(String, Vec<String>)]) -> Result<()> {
+        self.db
+            .update_flags_batch(self.account.id, self.kind, updates)
+            .await
+            .map(|_| ())
+    }
+
     async fn mark_missing(&self, seen_remote_ids: &HashSet<String>) -> Result<u64> {
         self.db
             .mark_missing(self.account.id, self.kind, seen_remote_ids)

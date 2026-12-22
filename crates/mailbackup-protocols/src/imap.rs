@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset, Utc};
 use mail_parser::MessageParser;
 use native_tls::TlsConnector;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
 
@@ -17,6 +18,65 @@ use mailbackup_core::{
 
 type TlsSession = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
 
+/// How often a server without CONDSTORE gets a full flag-only pass over
+/// already archived messages. New mail is always downloaded on every run.
+const FULL_FLAG_REFRESH_INTERVAL_SECS: i64 = 24 * 60 * 60;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct MailCursor {
+    #[serde(default)]
+    last_uid: u32,
+    #[serde(default)]
+    uidvalidity: u32,
+    /// Highest mod-sequence observed for this folder (RFC 7162 CONDSTORE).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modseq: Option<u64>,
+    /// Unix timestamp of the last successful check of old-message flags.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    flags_checked_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FlagRefreshPlan {
+    /// Ask only for messages whose flags changed since this mod-sequence.
+    Condstore {
+        since: u64,
+    },
+    /// Server has no CONDSTORE: refresh old flags, at most once per interval.
+    Full,
+    /// Legacy cursor or first CONDSTORE use: start a new baseline without
+    /// spending an entire run re-fetching every old message.
+    Baseline {
+        modseq: Option<u64>,
+        checked_at: i64,
+    },
+    Skip,
+}
+
+fn plan_flag_refresh(
+    cursor: &MailCursor,
+    highest_modseq: Option<u64>,
+    now: i64,
+) -> FlagRefreshPlan {
+    match (highest_modseq, cursor.modseq) {
+        (Some(highest), Some(since)) if since <= highest => FlagRefreshPlan::Condstore { since },
+        (Some(highest), _) => FlagRefreshPlan::Baseline {
+            modseq: Some(highest),
+            checked_at: now,
+        },
+        (None, _) => match cursor.flags_checked_at {
+            Some(checked) if now.saturating_sub(checked) >= FULL_FLAG_REFRESH_INTERVAL_SECS => {
+                FlagRefreshPlan::Full
+            }
+            Some(_) => FlagRefreshPlan::Skip,
+            None => FlagRefreshPlan::Baseline {
+                modseq: None,
+                checked_at: now,
+            },
+        },
+    }
+}
+
 #[derive(Debug)]
 enum ImapEvent {
     Folder {
@@ -27,9 +87,17 @@ enum ImapEvent {
     Seen {
         ids: Vec<String>,
     },
-    Flags {
-        remote_id: String,
-        flags: Vec<String>,
+    FlagsBatch {
+        folder: String,
+        uid_validity: u32,
+        updates: Vec<(u32, Vec<String>)>,
+        progress: Option<(u64, u64)>,
+    },
+    FlagsState {
+        folder: String,
+        uid_validity: u32,
+        modseq: Option<u64>,
+        flags_checked_at: i64,
     },
     Message {
         folder: String,
@@ -43,6 +111,13 @@ enum ImapEvent {
         search: SearchDocument,
     },
     Done,
+}
+
+struct OpenedFolder {
+    session: TlsSession,
+    uid_validity: u32,
+    all: Vec<u32>,
+    highest_modseq: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +193,15 @@ impl BackupSource for ImapSource {
         let password = self.password.clone();
         let provider = self.provider;
         let email = self.email.clone();
+        let mut cursor_state: HashMap<String, MailCursor> = cursors
+            .iter()
+            .map(|(folder, value)| {
+                (
+                    folder.clone(),
+                    serde_json::from_value::<MailCursor>(value.clone()).unwrap_or_default(),
+                )
+            })
+            .collect();
 
         let worker = tokio::task::spawn_blocking(move || {
             run_worker(
@@ -156,8 +240,52 @@ impl BackupSource for ImapSource {
                     report.seen += ids.len() as u64;
                     seen.extend(ids);
                 }
-                ImapEvent::Flags { remote_id, flags } => {
-                    sink.update_flags(&remote_id, &flags).await?;
+                ImapEvent::FlagsBatch {
+                    folder,
+                    uid_validity,
+                    updates,
+                    progress: batch_progress,
+                } => {
+                    let updates: Vec<(String, Vec<String>)> = updates
+                        .into_iter()
+                        .map(|(uid, flags)| (format!("{folder}/{uid}#{uid_validity}"), flags))
+                        .collect();
+                    if !updates.is_empty() {
+                        sink.update_flags_batch(&updates).await?;
+                    }
+                    if let Some((processed, total)) = batch_progress {
+                        progress.emit(
+                            ProgressEvent::new(&run_id, ProgressPhase::Scan)
+                                .account(ctx.account.id, &email)
+                                .kind(DataKind::Mail)
+                                .progress(processed, Some(total))
+                                .message(format!(
+                                    "Папка {folder}: обновление флагов {processed} / {total}"
+                                )),
+                        );
+                    }
+                }
+                ImapEvent::FlagsState {
+                    folder,
+                    uid_validity,
+                    modseq,
+                    flags_checked_at,
+                } => {
+                    let entry = cursor_state.entry(folder.clone()).or_default();
+                    if entry.uidvalidity != uid_validity {
+                        *entry = MailCursor {
+                            uidvalidity: uid_validity,
+                            ..Default::default()
+                        };
+                    }
+                    entry.modseq = modseq;
+                    entry.flags_checked_at = Some(flags_checked_at);
+                    let cursor = serde_json::to_value(&*entry).map_err(|error| {
+                        CoreError::internal(format!("IMAP cursor serialization: {error}"))
+                    })?;
+                    ctx.state
+                        .set_cursor(DataKind::Mail, &folder, &cursor)
+                        .await?;
                 }
                 ImapEvent::Message {
                     folder,
@@ -196,10 +324,17 @@ impl BackupSource for ImapSource {
                         PutOutcome::Written | PutOutcome::Restored => report.written += 1,
                     }
                     report.bytes += size;
-                    let cursor = serde_json::json!({
-                        "uidvalidity": uid_validity,
-                        "last_uid": uid,
-                    });
+                    let entry = cursor_state.entry(folder.clone()).or_default();
+                    if entry.uidvalidity != uid_validity {
+                        *entry = MailCursor {
+                            uidvalidity: uid_validity,
+                            ..Default::default()
+                        };
+                    }
+                    entry.last_uid = uid;
+                    let cursor = serde_json::to_value(&*entry).map_err(|error| {
+                        CoreError::internal(format!("IMAP cursor serialization: {error}"))
+                    })?;
                     ctx.state
                         .set_cursor(DataKind::Mail, &folder, &cursor)
                         .await?;
@@ -428,6 +563,112 @@ mod tests {
         assert!(!detail.contains("private message body"));
         assert!(detail.contains("<literal omitted>"));
     }
+
+    #[test]
+    fn legacy_cursor_parses_and_roundtrips_new_fields() {
+        let legacy = serde_json::json!({"uidvalidity": 3, "last_uid": 132731});
+        let cursor: MailCursor = serde_json::from_value(legacy).unwrap();
+        assert_eq!(cursor.last_uid, 132731);
+        assert_eq!(cursor.uidvalidity, 3);
+        assert_eq!(cursor.modseq, None);
+        assert_eq!(cursor.flags_checked_at, None);
+
+        let enhanced = MailCursor {
+            last_uid: 133000,
+            uidvalidity: 3,
+            modseq: Some(9001),
+            flags_checked_at: Some(1_700_000_000),
+        };
+        let value = serde_json::to_value(&enhanced).unwrap();
+        assert_eq!(value["last_uid"], 133000);
+        assert_eq!(value["modseq"], 9001);
+        assert_eq!(value["flags_checked_at"], 1_700_000_000u64);
+        let roundtrip: MailCursor = serde_json::from_value(value).unwrap();
+        assert_eq!(roundtrip, enhanced);
+    }
+
+    #[test]
+    fn select_response_codes_and_fetch_modseq_are_parsed() {
+        let select = b"* FLAGS (\\Answered \\Flagged)\r\n\
+                       * OK [UIDVALIDITY 3] UIDs valid\r\n\
+                       * OK [HIGHESTMODSEQ 987654] Highest\r\n\
+                       * 23721 EXISTS\r\n";
+        assert_eq!(response_code_u64(select, "UIDVALIDITY"), Some(3));
+        assert_eq!(response_code_u64(select, "HIGHESTMODSEQ"), Some(987654));
+
+        let fetch = b"* 1 FETCH (UID 101 FLAGS (\\Seen) MODSEQ (123456789))\r\n\
+                      * 2 FETCH (UID 102 FLAGS (\\Seen \\Flagged) MODSEQ (123456790))\r\n";
+        let fetches = parse_raw_fetches(fetch);
+        assert_eq!(fetches.len(), 2);
+        assert_eq!(fetches[0].uid, Some(101));
+        assert_eq!(fetches[0].modseq, Some(123456789));
+        assert_eq!(fetches[1].uid, Some(102));
+        assert_eq!(fetches[1].modseq, Some(123456790));
+    }
+
+    #[test]
+    fn condstore_is_used_incrementally_and_fallback_full_refresh_is_throttled() {
+        let legacy = MailCursor {
+            uidvalidity: 3,
+            last_uid: 50,
+            modseq: None,
+            flags_checked_at: None,
+        };
+        assert_eq!(
+            plan_flag_refresh(&legacy, Some(500), 1_000),
+            FlagRefreshPlan::Baseline {
+                modseq: Some(500),
+                checked_at: 1_000
+            }
+        );
+
+        let baseline = MailCursor {
+            modseq: Some(500),
+            flags_checked_at: Some(1_000),
+            ..legacy.clone()
+        };
+        assert_eq!(
+            plan_flag_refresh(&baseline, Some(640), 2_000),
+            FlagRefreshPlan::Condstore { since: 500 }
+        );
+        assert_eq!(
+            plan_flag_refresh(&baseline, None, 2_000),
+            FlagRefreshPlan::Skip
+        );
+        assert_eq!(
+            plan_flag_refresh(&baseline, None, 1_000 + FULL_FLAG_REFRESH_INTERVAL_SECS),
+            FlagRefreshPlan::Full
+        );
+
+        let stale_modseq = MailCursor {
+            modseq: Some(900),
+            flags_checked_at: Some(1_000),
+            ..legacy.clone()
+        };
+        assert_eq!(
+            plan_flag_refresh(&stale_modseq, Some(640), 2_000),
+            FlagRefreshPlan::Baseline {
+                modseq: Some(640),
+                checked_at: 2_000
+            }
+        );
+        assert_eq!(
+            plan_flag_refresh(&legacy, None, 2_000),
+            FlagRefreshPlan::Baseline {
+                modseq: None,
+                checked_at: 2_000
+            }
+        );
+    }
+
+    #[test]
+    fn mailbox_names_are_quoted_for_raw_select() {
+        assert_eq!(
+            quote_mailbox("[Gmail]/&BBIEQQRP- &BD8EPgRHBEIEMA-"),
+            "\"[Gmail]/&BBIEQQRP- &BD8EPgRHBEIEMA-\""
+        );
+        assert_eq!(quote_mailbox("a\"b\\c"), "\"a\\\"b\\\\c\"");
+    }
 }
 
 const MAX_INDEX_BODY: usize = 1_000_000;
@@ -510,15 +751,44 @@ fn cursor_for(
     cursors: &HashMap<String, serde_json::Value>,
     folder: &str,
     uid_validity: u32,
-) -> u32 {
+) -> MailCursor {
     let Some(value) = cursors.get(folder) else {
-        return 0;
+        return MailCursor::default();
     };
-    let stored_validity = value.get("uidvalidity").and_then(|v| v.as_u64());
-    if stored_validity != Some(uid_validity as u64) {
-        return 0;
+    let cursor: MailCursor = serde_json::from_value(value.clone()).unwrap_or_default();
+    if cursor.uidvalidity == uid_validity {
+        cursor
+    } else {
+        MailCursor::default()
     }
-    value.get("last_uid").and_then(|v| v.as_u64()).unwrap_or(0) as u32
+}
+
+fn response_code_u64(bytes: &[u8], code: &str) -> Option<u64> {
+    let text = String::from_utf8_lossy(bytes).to_ascii_uppercase();
+    let needle = format!("[{code} ");
+    let index = text.find(&needle)? + needle.len();
+    let digits: String = text[index..]
+        .chars()
+        .take_while(|character| character.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+fn quote_mailbox(name: &str) -> String {
+    let mut quoted = String::with_capacity(name.len() + 2);
+    quoted.push('"');
+    for character in name.chars() {
+        match character {
+            '\\' | '"' => {
+                quoted.push('\\');
+                quoted.push(character);
+            }
+            '\r' | '\n' => {}
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 fn is_imap_auth_error(error: &CoreError) -> bool {
@@ -538,7 +808,7 @@ fn open_folder_with_retry(
     provider: Provider,
     folder: &str,
     cancel: &CancellationToken,
-) -> Result<(TlsSession, u32, Vec<u32>)> {
+) -> Result<OpenedFolder> {
     let mut last_error = CoreError::protocol("IMAP", format!("Не удалось открыть папку {folder}"));
     for attempt in 1..=3 {
         if cancel.is_cancelled() {
@@ -558,17 +828,59 @@ fn open_folder_with_retry(
                 continue;
             }
         };
-        let mailbox = match session.select(folder) {
-            Ok(mailbox) => mailbox,
-            Err(error) => {
-                let mapped = imap_error(error, provider, &format!("SELECT {folder}"));
-                tracing::warn!(folder = %folder, attempt, error = %mapped, "IMAP SELECT failed; reconnecting and retrying");
-                last_error = mapped;
-                let _ = session.logout();
-                continue;
-            }
+        let supports_condstore = match session.capabilities() {
+            Ok(capabilities) => capabilities.has_str("CONDSTORE"),
+            Err(_) => false,
         };
-        let uid_validity = mailbox.uid_validity.unwrap_or(0);
+        let mut uid_validity = 0_u32;
+        let mut highest_modseq = None;
+        let mut selected_with_condstore = false;
+        if supports_condstore {
+            let command = format!("SELECT {} (CONDSTORE)", quote_mailbox(folder));
+            match session.run_command_and_read_response(command) {
+                Ok(bytes) => {
+                    if let Some(validity) = response_code_u64(&bytes, "UIDVALIDITY") {
+                        uid_validity = validity as u32;
+                        highest_modseq = response_code_u64(&bytes, "HIGHESTMODSEQ");
+                        selected_with_condstore = true;
+                        if highest_modseq.is_none() {
+                            tracing::debug!(
+                                folder = %folder,
+                                "IMAP mailbox has no HIGHESTMODSEQ; using periodic flag refresh"
+                            );
+                        }
+                    } else {
+                        tracing::warn!(
+                            folder = %folder,
+                            attempt,
+                            "IMAP SELECT (CONDSTORE) response had no UIDVALIDITY; retrying a plain SELECT"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        folder = %folder,
+                        attempt,
+                        error = %error,
+                        "IMAP SELECT (CONDSTORE) failed; retrying a plain SELECT"
+                    );
+                }
+            }
+        }
+        if !selected_with_condstore {
+            let mailbox = match session.select(folder) {
+                Ok(mailbox) => mailbox,
+                Err(error) => {
+                    let mapped = imap_error(error, provider, &format!("SELECT {folder}"));
+                    tracing::warn!(folder = %folder, attempt, error = %mapped, "IMAP SELECT failed; reconnecting and retrying");
+                    last_error = mapped;
+                    let _ = session.logout();
+                    continue;
+                }
+            };
+            uid_validity = mailbox.uid_validity.unwrap_or(0);
+            highest_modseq = None;
+        }
         let mut all: Vec<u32> = match session.uid_search("ALL") {
             Ok(uids) => uids.into_iter().collect(),
             Err(error) => {
@@ -580,7 +892,12 @@ fn open_folder_with_retry(
             }
         };
         all.sort_unstable();
-        return Ok((session, uid_validity, all));
+        return Ok(OpenedFolder {
+            session,
+            uid_validity,
+            all,
+            highest_modseq,
+        });
     }
     Err(last_error)
 }
@@ -657,9 +974,12 @@ fn run_worker(
         // Use a fresh authenticated session per folder. Gmail (and other
         // providers) can drop connections after a long large-mailbox transfer;
         // a fresh session for the next folder avoids losing the whole sync.
-        let (mut session, uid_validity, all) = match open_folder_with_retry(
-            config, username, password, provider, &folder, &cancel,
-        ) {
+        let OpenedFolder {
+            mut session,
+            uid_validity,
+            all,
+            highest_modseq,
+        } = match open_folder_with_retry(config, username, password, provider, &folder, &cancel) {
             Ok(opened) => opened,
             Err(error) if error.is_cancelled() => return Ok(()),
             Err(error) => {
@@ -691,7 +1011,8 @@ fn run_worker(
             }
         }
 
-        let last_uid = cursor_for(cursors, &folder, uid_validity);
+        let stored_cursor = cursor_for(cursors, &folder, uid_validity);
+        let last_uid = stored_cursor.last_uid;
         let repair_uids: HashSet<u32> = repair
             .iter()
             .filter(|(repair_folder, _)| repair_folder == &folder)
@@ -712,36 +1033,146 @@ fn run_worker(
             "IMAP folder prepared"
         );
 
-        // Flag-only refresh for messages that are already in the archive.
+        // Flag refresh for messages that are already in the archive. This is
+        // incremental (or throttled) so a repeat run with no new mail does not
+        // repeatedly fetch flags for tens of thousands of messages.
         let old_uids: Vec<u32> = all
             .iter()
             .copied()
             .filter(|uid| *uid <= last_uid && !repair_uids.contains(uid))
             .collect();
-        for chunk in old_uids.chunks(500) {
-            if cancel.is_cancelled() {
-                return Ok(());
-            }
-            let set = join_uids(chunk);
-            let fetches = match raw_uid_fetch(&mut session, &set, "(UID FLAGS)") {
-                Ok(fetches) => fetches,
-                Err(error) => {
-                    tracing::warn!(
+        if !old_uids.is_empty() {
+            let now = Utc::now().timestamp();
+            match plan_flag_refresh(&stored_cursor, highest_modseq, now) {
+                FlagRefreshPlan::Condstore { since } => {
+                    tracing::info!(
                         folder = %folder,
-                        error = %error,
-                        detail = %imap_error_detail(&error),
-                        "IMAP: не удалось обновить флаги писем; пропускаю этот проход"
+                        since_modseq = since,
+                        highest_modseq = ?highest_modseq,
+                        old = old_uids.len(),
+                        "IMAP CONDSTORE incremental flag refresh"
                     );
-                    continue;
+                    let query = format!("(UID FLAGS) (CHANGEDSINCE {since})");
+                    match raw_uid_fetch(&mut session, "1:*", &query) {
+                        Ok(fetches) => {
+                            let old_set: HashSet<u32> = old_uids.iter().copied().collect();
+                            let mut updates = Vec::new();
+                            let mut observed_modseq = since;
+                            for fetch in fetches {
+                                if let Some(modseq) = fetch.modseq {
+                                    observed_modseq = observed_modseq.max(modseq);
+                                }
+                                let Some(uid) = fetch.uid else { continue };
+                                if old_set.contains(&uid) {
+                                    updates.push((uid, fetch.flags));
+                                }
+                            }
+                            if let Some(highest) = highest_modseq {
+                                observed_modseq = observed_modseq.max(highest);
+                            }
+                            if !updates.is_empty()
+                                && !send(ImapEvent::FlagsBatch {
+                                    folder: folder.clone(),
+                                    uid_validity,
+                                    updates,
+                                    progress: None,
+                                })
+                            {
+                                return Ok(());
+                            }
+                            if !send(ImapEvent::FlagsState {
+                                folder: folder.clone(),
+                                uid_validity,
+                                modseq: Some(observed_modseq),
+                                flags_checked_at: now,
+                            }) {
+                                return Ok(());
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                folder = %folder,
+                                error = %error,
+                                detail = %imap_error_detail(&error),
+                                "IMAP CONDSTORE flag refresh failed; keeping the previous modseq baseline"
+                            );
+                        }
+                    }
                 }
-            };
-            for fetch in fetches {
-                let Some(uid) = fetch.uid else { continue };
-                if !send(ImapEvent::Flags {
-                    remote_id: format!("{folder}/{uid}#{uid_validity}"),
-                    flags: fetch.flags,
-                }) {
-                    return Ok(());
+                FlagRefreshPlan::Full => {
+                    tracing::info!(
+                        folder = %folder,
+                        old = old_uids.len(),
+                        "IMAP full flag refresh (CONDSTORE is not available)"
+                    );
+                    let total = old_uids.len() as u64;
+                    let mut processed = 0_u64;
+                    let mut refresh_ok = true;
+                    for chunk in old_uids.chunks(500) {
+                        if cancel.is_cancelled() {
+                            return Ok(());
+                        }
+                        let set = join_uids(chunk);
+                        let fetches = match raw_uid_fetch(&mut session, &set, "(UID FLAGS)") {
+                            Ok(fetches) => fetches,
+                            Err(error) => {
+                                tracing::warn!(
+                                    folder = %folder,
+                                    error = %error,
+                                    detail = %imap_error_detail(&error),
+                                    "IMAP: не удалось обновить флаги писем; повторю при следующем запуске"
+                                );
+                                refresh_ok = false;
+                                break;
+                            }
+                        };
+                        let updates: Vec<(u32, Vec<String>)> = fetches
+                            .into_iter()
+                            .filter_map(|fetch| fetch.uid.map(|uid| (uid, fetch.flags)))
+                            .collect();
+                        processed = processed.saturating_add(chunk.len() as u64).min(total);
+                        if !send(ImapEvent::FlagsBatch {
+                            folder: folder.clone(),
+                            uid_validity,
+                            updates,
+                            progress: Some((processed, total)),
+                        }) {
+                            return Ok(());
+                        }
+                    }
+                    if refresh_ok
+                        && !send(ImapEvent::FlagsState {
+                            folder: folder.clone(),
+                            uid_validity,
+                            modseq: highest_modseq,
+                            flags_checked_at: now,
+                        })
+                    {
+                        return Ok(());
+                    }
+                }
+                FlagRefreshPlan::Baseline { modseq, checked_at } => {
+                    tracing::info!(
+                        folder = %folder,
+                        modseq = ?modseq,
+                        old = old_uids.len(),
+                        "IMAP flag-refresh baseline recorded; old flags are not re-fetched on this run"
+                    );
+                    if !send(ImapEvent::FlagsState {
+                        folder: folder.clone(),
+                        uid_validity,
+                        modseq,
+                        flags_checked_at: checked_at,
+                    }) {
+                        return Ok(());
+                    }
+                }
+                FlagRefreshPlan::Skip => {
+                    tracing::debug!(
+                        folder = %folder,
+                        last_checked_at = ?stored_cursor.flags_checked_at,
+                        "IMAP old flag refresh skipped: refresh interval has not elapsed"
+                    );
                 }
             }
         }
@@ -846,6 +1277,7 @@ struct RawFetch {
     flags: Vec<String>,
     internal_date: Option<DateTime<FixedOffset>>,
     body: Option<Vec<u8>>,
+    modseq: Option<u64>,
 }
 
 /// `imap::Session::uid_fetch` rejects any untagged response that is not a
@@ -888,6 +1320,7 @@ fn parse_raw_fetches(bytes: &[u8]) -> Vec<RawFetch> {
                 AttributeValue::Flags(flags) => {
                     fetch.flags = flags.iter().map(|flag| flag.to_string()).collect();
                 }
+                AttributeValue::ModSeq(value) => fetch.modseq = Some(value),
                 AttributeValue::InternalDate(value) => {
                     fetch.internal_date =
                         DateTime::parse_from_str(value, "%d-%b-%Y %H:%M:%S %z").ok();
