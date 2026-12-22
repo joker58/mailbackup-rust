@@ -10,6 +10,7 @@
 //! * retention policies, archive path rules and the schedule calculator.
 
 pub mod error;
+pub mod gmail;
 pub mod manifest;
 pub mod model;
 pub mod policy;
@@ -20,6 +21,7 @@ pub mod slug;
 pub mod traits;
 
 pub use error::{CoreError, Result};
+pub use gmail::{gmail_folder_priority, is_gmail_duplicate_virtual_folder};
 pub use manifest::{SnapshotItem, SnapshotManifest, SNAPSHOT_FORMAT_VERSION};
 pub use model::*;
 pub use policy::{CleanupPlan, RetentionPolicy};
@@ -31,8 +33,9 @@ pub use slug::{
     slugify, truncate_chars,
 };
 pub use traits::{
-    ArchiveEntry, ArchiveReader, BackupSink, BackupSource, ByteStream, ExistingItem, Notifier,
-    PutOutcome, RestoreOutcome, RestoreTarget, SyncContext, SyncReport, SyncState,
+    ArchiveEntry, ArchiveReader, BackupSink, BackupSource, ByteStream, ExistingItem,
+    GmailDedupeIndex, Notifier, PutOutcome, RestoreOutcome, RestoreTarget, SyncContext, SyncReport,
+    SyncState,
 };
 
 /// Default SMTP port for implicit TLS.

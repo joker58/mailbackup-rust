@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use mailbackup_core::{
     Account, ArchiveEntry, BackupSink, ByteStream, CoreError, DataKind, EntryMeta, ExistingItem,
-    PutOutcome, Result,
+    GmailDedupeIndex, Provider, PutOutcome, Result, SnapshotManifest,
 };
 
 use crate::atomic;
@@ -91,6 +91,98 @@ impl ArchiveSink {
 
     pub fn account_dir(&self) -> &Path {
         &self.account_dir
+    }
+
+    /// Gmail exposes the same message in INBOX, All Mail, Important, Starred
+    /// and labels under different UIDs. Older archive versions stored each
+    /// copy as a separate item. Collapse those rows/files once before a sync;
+    /// the operation is idempotent and fast when there are no duplicates.
+    async fn cleanup_gmail_duplicates(&self) -> Result<()> {
+        let report = self.db.cleanup_gmail_duplicates(self.account.id).await?;
+        if report.removed_rows == 0 {
+            return Ok(());
+        }
+        // Historical snapshots are self-contained manifests referencing old
+        // duplicate paths. Preserve files they still need rather than breaking
+        // an older restore; the live index and checksums only reference the
+        // canonical copy. If a manifest cannot be read, be conservative and
+        // preserve every removed path.
+        let mut snapshot_paths: HashSet<String> = HashSet::new();
+        let mut manifests_ok = true;
+        for manifest_relative in self.db.snapshot_manifest_paths(self.account.id).await? {
+            let manifest_path = self.root.join(&manifest_relative);
+            match tokio::fs::read(&manifest_path).await {
+                Ok(bytes) => match serde_json::from_slice::<SnapshotManifest>(&bytes) {
+                    Ok(manifest) => {
+                        snapshot_paths
+                            .extend(manifest.items.into_iter().map(|item| item.relative_path));
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            account = %self.account.email,
+                            path = %manifest_path.display(),
+                            error = %error,
+                            "Gmail duplicate cleanup: cannot parse snapshot manifest; preserving removed files"
+                        );
+                        manifests_ok = false;
+                    }
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(
+                        account = %self.account.email,
+                        path = %manifest_path.display(),
+                        error = %error,
+                        "Gmail duplicate cleanup: cannot read snapshot manifest; preserving removed files"
+                    );
+                    manifests_ok = false;
+                }
+            }
+        }
+        let mut removed_files = 0_usize;
+        let mut preserved_snapshot_files = 0_usize;
+        for relative in &report.removed_paths {
+            if !manifests_ok || snapshot_paths.contains(relative) {
+                preserved_snapshot_files += 1;
+                continue;
+            }
+            let absolute = match self.absolute(relative) {
+                Ok(path) => path,
+                Err(error) => {
+                    tracing::warn!(
+                        account = %self.account.email,
+                        path = %relative,
+                        error = %error,
+                        "Gmail duplicate cleanup: cannot resolve archive path"
+                    );
+                    continue;
+                }
+            };
+            match tokio::fs::remove_file(&absolute).await {
+                Ok(()) => removed_files += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(
+                        account = %self.account.email,
+                        path = %absolute.display(),
+                        error = %error,
+                        "Gmail duplicate cleanup: cannot remove duplicate archive file"
+                    );
+                }
+            }
+        }
+        // Keep the portable checksum list in sync immediately; a crash before
+        // the next finish must not leave entries for removed duplicate rows.
+        write_kind_checksums(&self.db, &self.root, &self.account, self.kind).await?;
+        tracing::info!(
+            account = %self.account.email,
+            removed_rows = report.removed_rows,
+            removed_files,
+            preserved_snapshot_files,
+            canonical_updated = report.canonical_updated,
+            "Gmail duplicate archive copies collapsed; folder membership preserved in metadata"
+        );
+        Ok(())
     }
 
     fn absolute(&self, relative: &str) -> Result<PathBuf> {
@@ -203,6 +295,9 @@ impl BackupSink for ArchiveSink {
     async fn begin(&self) -> Result<()> {
         tokio::fs::create_dir_all(self.account_dir.join(self.kind.archive_dir())).await?;
         tokio::fs::create_dir_all(self.account_dir.join("_meta")).await?;
+        if self.kind == DataKind::Mail && self.account.provider == Provider::Gmail {
+            self.cleanup_gmail_duplicates().await?;
+        }
         Ok(())
     }
 
@@ -416,6 +511,24 @@ impl BackupSink for ArchiveSink {
     async fn update_flags_batch(&self, updates: &[(String, Vec<String>)]) -> Result<()> {
         self.db
             .update_flags_batch(self.account.id, self.kind, updates)
+            .await
+            .map(|_| ())
+    }
+
+    async fn gmail_dedupe_index(&self) -> Result<GmailDedupeIndex> {
+        self.db.gmail_dedupe_index(self.account.id).await
+    }
+
+    async fn set_gmail_msgids(&self, updates: &[(String, u64)]) -> Result<()> {
+        self.db
+            .set_gmail_msgids_batch(self.account.id, self.kind, updates)
+            .await
+            .map(|_| ())
+    }
+
+    async fn add_mail_folders(&self, updates: &[(String, String, Option<u64>)]) -> Result<()> {
+        self.db
+            .add_mail_folders_batch(self.account.id, self.kind, updates)
             .await
             .map(|_| ())
     }

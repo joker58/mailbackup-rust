@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -82,6 +82,19 @@ pub struct SyncContext {
     pub repair_ids: Vec<String>,
 }
 
+/// In-memory view of the unique Gmail messages already stored for an account.
+///
+/// `canonical_remote_ids` contains the remote ids of all present canonical
+/// mail rows. It lets the IMAP worker backfill `X-GM-MSGID` values only for
+/// rows that actually exist in its current folder.
+#[derive(Debug, Clone, Default)]
+pub struct GmailDedupeIndex {
+    pub by_msgid: HashMap<u64, String>,
+    pub canonical_remote_ids: HashSet<String>,
+    /// Present canonical items whose `X-GM-MSGID` has not been persisted yet.
+    pub missing_msgid: HashSet<String>,
+}
+
 impl SyncContext {
     pub fn cancelled(&self) -> bool {
         self.cancel.is_cancelled()
@@ -137,6 +150,23 @@ pub trait BackupSink: Send + Sync {
         for (remote_id, flags) in updates {
             self.update_flags(remote_id, flags).await?;
         }
+        Ok(())
+    }
+
+    /// Load the Gmail message-id index used to avoid downloading the same
+    /// message again when Gmail exposes it in another folder/label.
+    async fn gmail_dedupe_index(&self) -> Result<GmailDedupeIndex> {
+        Ok(GmailDedupeIndex::default())
+    }
+
+    /// Persist Gmail message ids learned for already archived canonical items.
+    async fn set_gmail_msgids(&self, _updates: &[(String, u64)]) -> Result<()> {
+        Ok(())
+    }
+
+    /// Record additional Gmail folders/labels for existing canonical items.
+    /// Tuple: (canonical remote_id, folder, known Gmail message id).
+    async fn add_mail_folders(&self, _updates: &[(String, String, Option<u64>)]) -> Result<()> {
         Ok(())
     }
 

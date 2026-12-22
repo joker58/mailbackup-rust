@@ -85,3 +85,8 @@ lto = "thin"
 opt-level = "s"
 panic = "abort"
 strip = true
+
+[patch.crates-io]
+# Local 0.10.2 fork: parses Gmail X-GM-MSGID FETCH responses (64-bit id) so
+# raw IMAP commands can use it for account-wide duplicate detection.
+imap-proto = { path = "vendor/imap-proto" }

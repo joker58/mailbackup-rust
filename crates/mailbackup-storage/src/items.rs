@@ -4,7 +4,8 @@ use chrono::Utc;
 use sqlx::{QueryBuilder, Row, Sqlite};
 
 use mailbackup_core::{
-    AccountId, ArchiveItem, DataKind, EntryMeta, ItemStatus, Result, SearchDocument,
+    gmail_folder_priority, AccountId, ArchiveItem, DataKind, EntryMeta, GmailDedupeIndex,
+    ItemStatus, Result, SearchDocument,
 };
 
 use crate::db::{db_err, parse_ts, ts, Database};
@@ -18,6 +19,16 @@ pub struct NewItem {
     pub size_bytes: i64,
     pub revision: Option<String>,
     pub meta: EntryMeta,
+}
+
+/// Result of removing duplicate Gmail mail copies from the database.
+#[derive(Debug, Clone, Default)]
+pub struct MailDedupeCleanup {
+    pub canonical_updated: usize,
+    pub removed_rows: usize,
+    /// Stored archive paths whose index rows were deleted. The caller removes
+    /// the corresponding files after the database transaction has committed.
+    pub removed_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -305,6 +316,295 @@ impl Database {
         }
         tx.commit().await.map_err(db_err)?;
         Ok(changed)
+    }
+
+    /// Load the canonical Gmail message-id index for an account.
+    pub async fn gmail_dedupe_index(&self, account_id: AccountId) -> Result<GmailDedupeIndex> {
+        let rows = sqlx::query(
+            "SELECT remote_id, meta_json FROM archive_items \
+             WHERE account_id = ? AND kind = 'mail' AND status = 'present'",
+        )
+        .bind(account_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_err)?;
+        let mut index = GmailDedupeIndex::default();
+        for row in rows {
+            let remote_id: String = row.get("remote_id");
+            let meta_json: String = row.get("meta_json");
+            let meta: EntryMeta = serde_json::from_str(&meta_json).unwrap_or_default();
+            if let Some(msgid) = meta.gmail_msgid {
+                index.by_msgid.insert(msgid, remote_id.clone());
+            } else {
+                index.missing_msgid.insert(remote_id.clone());
+            }
+            index.canonical_remote_ids.insert(remote_id);
+        }
+        Ok(index)
+    }
+
+    /// Snapshot manifests that may still reference archive files which are no
+    /// longer present in the live index.
+    pub async fn snapshot_manifest_paths(&self, account_id: AccountId) -> Result<Vec<String>> {
+        sqlx::query_scalar("SELECT manifest_path FROM snapshots WHERE account_id = ?")
+            .bind(account_id)
+            .fetch_all(self.pool())
+            .await
+            .map_err(db_err)
+    }
+
+    /// Persist Gmail message ids learned for already stored canonical items.
+    pub async fn set_gmail_msgids_batch(
+        &self,
+        account_id: AccountId,
+        kind: DataKind,
+        updates: &[(String, u64)],
+    ) -> Result<usize> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        let mut changed = 0_usize;
+        for chunk in updates.chunks(400) {
+            let mut query = QueryBuilder::<Sqlite>::new(
+                "SELECT remote_id, scope, meta_json FROM archive_items WHERE account_id = ",
+            );
+            query.push_bind(account_id);
+            query.push(" AND kind = ").push_bind(kind.as_str());
+            query.push(" AND remote_id IN (");
+            {
+                let mut separated = query.separated(", ");
+                for (remote_id, _) in chunk {
+                    separated.push_bind(remote_id);
+                }
+            }
+            query.push(")");
+            let rows = query.build().fetch_all(&mut *tx).await.map_err(db_err)?;
+            let mut existing: HashMap<String, (String, EntryMeta)> = HashMap::new();
+            for row in rows {
+                let remote_id: String = row.get("remote_id");
+                let scope: String = row.get("scope");
+                let meta_json: String = row.get("meta_json");
+                let meta: EntryMeta = serde_json::from_str(&meta_json).unwrap_or_default();
+                existing.insert(remote_id, (scope, meta));
+            }
+            for (remote_id, msgid) in chunk {
+                let Some((scope, meta)) = existing.get_mut(remote_id) else {
+                    continue;
+                };
+                if meta.gmail_msgid == Some(*msgid) {
+                    continue;
+                }
+                meta.gmail_msgid = Some(*msgid);
+                if meta.folders.is_empty() {
+                    meta.folders.push(scope.clone());
+                }
+                let new_meta = serde_json::to_string(&*meta)?;
+                sqlx::query(
+                    "UPDATE archive_items SET meta_json = ? \
+                     WHERE account_id = ? AND kind = ? AND remote_id = ?",
+                )
+                .bind(new_meta)
+                .bind(account_id)
+                .bind(kind.as_str())
+                .bind(remote_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                changed += 1;
+            }
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(changed)
+    }
+
+    /// Merge additional folder/label membership into canonical mail items.
+    /// Duplicate copies are never stored as separate archive files.
+    pub async fn add_mail_folders_batch(
+        &self,
+        account_id: AccountId,
+        kind: DataKind,
+        updates: &[(String, String, Option<u64>)],
+    ) -> Result<usize> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        let mut changed = 0_usize;
+        for chunk in updates.chunks(400) {
+            let mut query = QueryBuilder::<Sqlite>::new(
+                "SELECT remote_id, scope, meta_json FROM archive_items WHERE account_id = ",
+            );
+            query.push_bind(account_id);
+            query.push(" AND kind = ").push_bind(kind.as_str());
+            query.push(" AND remote_id IN (");
+            {
+                let mut separated = query.separated(", ");
+                for (remote_id, _, _) in chunk {
+                    separated.push_bind(remote_id);
+                }
+            }
+            query.push(")");
+            let rows = query.build().fetch_all(&mut *tx).await.map_err(db_err)?;
+            let mut existing: HashMap<String, (String, EntryMeta, bool)> = HashMap::new();
+            for row in rows {
+                let remote_id: String = row.get("remote_id");
+                let scope: String = row.get("scope");
+                let meta_json: String = row.get("meta_json");
+                let meta: EntryMeta = serde_json::from_str(&meta_json).unwrap_or_default();
+                existing.insert(remote_id, (scope, meta, false));
+            }
+            for (remote_id, folder, msgid) in chunk {
+                let Some((scope, meta, dirty)) = existing.get_mut(remote_id) else {
+                    continue;
+                };
+                // The message was just observed on the server (through this
+                // duplicate folder), so keep/restore the canonical row even
+                // if its original folder disappeared or was renumbered.
+                *dirty = true;
+                if meta.folders.is_empty() {
+                    meta.folders.push(scope.clone());
+                }
+                if !meta.folders.iter().any(|value| value == folder) {
+                    meta.folders.push(folder.clone());
+                    *dirty = true;
+                }
+                if meta.gmail_msgid.is_none() && msgid.is_some() {
+                    meta.gmail_msgid = *msgid;
+                    *dirty = true;
+                }
+            }
+            for (remote_id, (_, meta, dirty)) in existing {
+                if !dirty {
+                    continue;
+                }
+                let new_meta = serde_json::to_string(&meta)?;
+                sqlx::query(
+                    "UPDATE archive_items SET meta_json = ?, status = 'present', \
+                     deleted_at = NULL, last_seen_at = ? \
+                     WHERE account_id = ? AND kind = ? AND remote_id = ?",
+                )
+                .bind(new_meta)
+                .bind(ts(Utc::now()))
+                .bind(account_id)
+                .bind(kind.as_str())
+                .bind(&remote_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                changed += 1;
+            }
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(changed)
+    }
+
+    /// Collapse Gmail copies of the same message (identical SHA-256) across
+    /// different folders into one canonical item. Folder membership is kept in
+    /// `EntryMeta::folders`. All database deletes happen in one transaction;
+    /// archive files are removed by the caller after commit.
+    pub async fn cleanup_gmail_duplicates(
+        &self,
+        account_id: AccountId,
+    ) -> Result<MailDedupeCleanup> {
+        let items = self
+            .list_items(account_id, Some(DataKind::Mail), true)
+            .await?;
+        let mut groups: HashMap<String, Vec<&ArchiveItem>> = HashMap::new();
+        for item in &items {
+            if !item.legal_hold {
+                groups.entry(item.sha256.clone()).or_default().push(item);
+            }
+        }
+
+        let mut canonical_updates: Vec<(i64, String)> = Vec::new();
+        let mut removed: Vec<&ArchiveItem> = Vec::new();
+        let present_rank = |item: &ArchiveItem| {
+            if item.status == ItemStatus::Present {
+                0_u8
+            } else {
+                1_u8
+            }
+        };
+        for group in groups.values() {
+            if group.len() < 2 || group.iter().any(|item| item.legal_hold) {
+                continue;
+            }
+            let Some(canonical) = group.iter().min_by_key(|item| {
+                (
+                    present_rank(item),
+                    gmail_folder_priority(&item.scope),
+                    item.scope.clone(),
+                    item.id,
+                )
+            }) else {
+                continue;
+            };
+            let duplicates: Vec<&ArchiveItem> = group
+                .iter()
+                .copied()
+                .filter(|item| item.scope != canonical.scope)
+                .collect();
+            if duplicates.is_empty() {
+                continue;
+            }
+            let mut folders = canonical.meta.folders.clone();
+            for item in group.iter().filter(|item| {
+                item.scope == canonical.scope || item.status != ItemStatus::DeletedRemote
+            }) {
+                folders.push(item.scope.clone());
+            }
+            folders.sort();
+            folders.dedup();
+            let mut meta = canonical.meta.clone();
+            meta.folders = folders;
+            canonical_updates.push((canonical.id, serde_json::to_string(&meta)?));
+            removed.extend(duplicates);
+        }
+
+        if canonical_updates.is_empty() && removed.is_empty() {
+            return Ok(MailDedupeCleanup::default());
+        }
+        let mut report = MailDedupeCleanup {
+            canonical_updated: canonical_updates.len(),
+            removed_rows: removed.len(),
+            removed_paths: removed
+                .iter()
+                .map(|item| item.relative_path.clone())
+                .collect(),
+        };
+        let mut tx = self.pool().begin().await.map_err(db_err)?;
+        for (id, meta_json) in &canonical_updates {
+            sqlx::query("UPDATE archive_items SET meta_json = ? WHERE id = ?")
+                .bind(meta_json)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        }
+        for item in &removed {
+            sqlx::query("DELETE FROM archive_fts WHERE rowid = ?")
+                .bind(item.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            sqlx::query(
+                "DELETE FROM checksums WHERE account_id = ? AND kind = 'mail' AND relative_path = ?",
+            )
+            .bind(account_id)
+            .bind(&item.relative_path)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            sqlx::query("DELETE FROM archive_items WHERE id = ?")
+                .bind(item.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        report.canonical_updated = canonical_updates.len();
+        Ok(report)
     }
 
     pub async fn list_items(
@@ -800,5 +1100,105 @@ mod tests {
             .find(|item| item.remote_id == "INBOX/2#3")
             .expect("second");
         assert_eq!(second.meta.flags, vec!["\\Seen"]);
+    }
+
+    #[tokio::test]
+    async fn gmail_duplicate_copies_are_collapsed_and_membership_kept() {
+        let db = Database::open_memory().await.expect("db");
+        let draft = mailbackup_core::AccountDraft {
+            email: "dedupe@gmail.com".into(),
+            display_name: None,
+            provider: Some(mailbackup_core::Provider::Gmail),
+            enabled: true,
+            imap: mailbackup_core::ImapConfig::default(),
+            webdav: Default::default(),
+            files_mode: Default::default(),
+            caldav: Default::default(),
+            carddav: Default::default(),
+            secrets: Default::default(),
+        };
+        db.save_account(&draft).await.expect("account");
+        let account_id = account(&db).await;
+        let all_mail = "[Gmail]/&BBIEQQRP- &BD8EPgRHBEIEMA-";
+        for (scope, remote_id, sha) in [
+            ("INBOX", "INBOX/10#3", "same-message"),
+            (all_mail, "[Gmail]/AllMail/99#1", "same-message"),
+            ("-=label", "-=label/5#2", "same-message"),
+            ("INBOX", "INBOX/11#3", "unique-message"),
+        ] {
+            let item = NewItem {
+                remote_id: remote_id.into(),
+                scope: scope.into(),
+                relative_path: format!("mail/{remote_id}.eml"),
+                sha256: sha.into(),
+                size_bytes: 123,
+                revision: None,
+                meta: EntryMeta {
+                    folder: Some(scope.into()),
+                    message_id: Some(format!("{sha}@example.org")),
+                    ..Default::default()
+                },
+            };
+            db.upsert_item(account_id, DataKind::Mail, &item)
+                .await
+                .expect("insert");
+        }
+
+        let report = db
+            .cleanup_gmail_duplicates(account_id)
+            .await
+            .expect("cleanup");
+        assert_eq!(report.removed_rows, 2);
+        assert_eq!(report.canonical_updated, 1);
+        let items = db
+            .list_items(account_id, Some(DataKind::Mail), false)
+            .await
+            .expect("list");
+        assert_eq!(items.len(), 2);
+        let canonical = items
+            .iter()
+            .find(|item| item.remote_id == "INBOX/10#3")
+            .expect("INBOX canonical");
+        assert_eq!(
+            canonical.meta.folders,
+            vec![
+                "-=label".to_string(),
+                "INBOX".to_string(),
+                all_mail.to_string()
+            ]
+        );
+        assert!(!items.iter().any(|item| item.scope == all_mail));
+
+        let index = db.gmail_dedupe_index(account_id).await.expect("index");
+        assert!(index.canonical_remote_ids.contains("INBOX/10#3"));
+        assert!(index.by_msgid.is_empty());
+        db.set_gmail_msgids_batch(account_id, DataKind::Mail, &[("INBOX/10#3".into(), 42)])
+            .await
+            .expect("set msgid");
+        db.add_mail_folders_batch(
+            account_id,
+            DataKind::Mail,
+            &[("INBOX/10#3".into(), "[Gmail]/Important".into(), Some(42))],
+        )
+        .await
+        .expect("add folder");
+        let index = db.gmail_dedupe_index(account_id).await.expect("index");
+        assert_eq!(
+            index.by_msgid.get(&42).map(String::as_str),
+            Some("INBOX/10#3")
+        );
+        let items = db
+            .list_items(account_id, Some(DataKind::Mail), false)
+            .await
+            .expect("list");
+        let canonical = items
+            .iter()
+            .find(|item| item.remote_id == "INBOX/10#3")
+            .expect("INBOX canonical");
+        assert_eq!(canonical.meta.gmail_msgid, Some(42));
+        assert!(canonical
+            .meta
+            .folders
+            .contains(&"[Gmail]/Important".to_string()));
     }
 }

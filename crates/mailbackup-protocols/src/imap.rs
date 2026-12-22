@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset, Utc};
@@ -11,9 +12,10 @@ use tokio::sync::{mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 use mailbackup_core::{
-    mail_path, Account, ArchiveEntry, BackupSource, CoreError, DataKind, EntryMeta, ImapAuth,
-    ImapConfig, ProgressEvent, ProgressPhase, Provider, PutOutcome, RestoreOutcome, RestoreTarget,
-    Result, SearchDocument, SecretString, SyncContext, SyncReport, TlsMode,
+    gmail_folder_priority, mail_path, Account, ArchiveEntry, BackupSource, CoreError, DataKind,
+    EntryMeta, GmailDedupeIndex, ImapAuth, ImapConfig, ProgressEvent, ProgressPhase, Provider,
+    PutOutcome, RestoreOutcome, RestoreTarget, Result, SearchDocument, SecretString, SyncContext,
+    SyncReport, TlsMode,
 };
 
 type TlsSession = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
@@ -99,6 +101,17 @@ enum ImapEvent {
         modseq: Option<u64>,
         flags_checked_at: i64,
     },
+    GmailIdsBatch {
+        updates: Vec<(String, u64)>,
+    },
+    /// A new UID in this folder is a Gmail duplicate of an already stored
+    /// canonical message. Only cursor/folder membership is recorded.
+    Duplicates {
+        folder: String,
+        uid_validity: u32,
+        max_uid: u32,
+        updates: Vec<(String, String, Option<u64>)>,
+    },
     Message {
         folder: String,
         uid: u32,
@@ -109,6 +122,7 @@ enum ImapEvent {
         subject: Option<String>,
         message_id: Option<String>,
         search: SearchDocument,
+        gmail_msgid: Option<u64>,
     },
     Done,
 }
@@ -193,6 +207,12 @@ impl BackupSource for ImapSource {
         let password = self.password.clone();
         let provider = self.provider;
         let email = self.email.clone();
+        let dedupe_index = if provider == Provider::Gmail {
+            ctx.sink.gmail_dedupe_index().await?
+        } else {
+            GmailDedupeIndex::default()
+        };
+        let dedupe = Arc::new(StdMutex::new(dedupe_index));
         let mut cursor_state: HashMap<String, MailCursor> = cursors
             .iter()
             .map(|(folder, value)| {
@@ -203,13 +223,15 @@ impl BackupSource for ImapSource {
             })
             .collect();
 
+        let worker_dedupe = dedupe.clone();
         let worker = tokio::task::spawn_blocking(move || {
             run_worker(
-                &config, &username, &password, provider, &cursors, &repair, tx, cancel,
+                &config, &username, &password, provider, &cursors, &repair, tx, cancel, dedupe,
             )
         });
 
         let sink = ctx.sink.clone();
+        let dedupe = worker_dedupe;
         let progress = ctx.progress.clone();
         let run_id = ctx.run_id.clone();
         let mut seen: HashSet<String> = HashSet::new();
@@ -287,6 +309,39 @@ impl BackupSource for ImapSource {
                         .set_cursor(DataKind::Mail, &folder, &cursor)
                         .await?;
                 }
+                ImapEvent::GmailIdsBatch { updates, .. } => {
+                    if !updates.is_empty() {
+                        sink.set_gmail_msgids(&updates).await?;
+                    }
+                }
+                ImapEvent::Duplicates {
+                    folder,
+                    uid_validity,
+                    max_uid,
+                    updates,
+                } => {
+                    if !updates.is_empty() {
+                        // The canonical item is still present on the server
+                        // through this folder even if its original folder was
+                        // removed or renumbered.
+                        seen.extend(updates.iter().map(|(canonical, _, _)| canonical.clone()));
+                        sink.add_mail_folders(&updates).await?;
+                    }
+                    let entry = cursor_state.entry(folder.clone()).or_default();
+                    if entry.uidvalidity != uid_validity {
+                        *entry = MailCursor {
+                            uidvalidity: uid_validity,
+                            ..Default::default()
+                        };
+                    }
+                    entry.last_uid = entry.last_uid.max(max_uid);
+                    let cursor = serde_json::to_value(&*entry).map_err(|error| {
+                        CoreError::internal(format!("IMAP cursor serialization: {error}"))
+                    })?;
+                    ctx.state
+                        .set_cursor(DataKind::Mail, &folder, &cursor)
+                        .await?;
+                }
                 ImapEvent::Message {
                     folder,
                     uid,
@@ -297,6 +352,7 @@ impl BackupSource for ImapSource {
                     subject,
                     message_id,
                     search,
+                    gmail_msgid,
                 } => {
                     let remote_id = format!("{folder}/{uid}#{uid_validity}");
                     let relative_path = mail_path(&folder, uid, subject.as_deref());
@@ -315,6 +371,8 @@ impl BackupSource for ImapSource {
                             flags: flags.clone(),
                             subject,
                             message_id,
+                            gmail_msgid,
+                            folders: vec![folder.clone()],
                             ..Default::default()
                         },
                         search,
@@ -324,6 +382,17 @@ impl BackupSource for ImapSource {
                         PutOutcome::Written | PutOutcome::Restored => report.written += 1,
                     }
                     report.bytes += size;
+                    if let Some(msgid) = gmail_msgid {
+                        if let Ok(mut index) = dedupe.lock() {
+                            index.by_msgid.insert(msgid, remote_id.clone());
+                            index.canonical_remote_ids.insert(remote_id.clone());
+                        }
+                    } else if provider == Provider::Gmail {
+                        if let Ok(mut index) = dedupe.lock() {
+                            index.missing_msgid.insert(remote_id.clone());
+                            index.canonical_remote_ids.insert(remote_id.clone());
+                        }
+                    }
                     let entry = cursor_state.entry(folder.clone()).or_default();
                     if entry.uidvalidity != uid_validity {
                         *entry = MailCursor {
@@ -669,6 +738,24 @@ mod tests {
         );
         assert_eq!(quote_mailbox("a\"b\\c"), "\"a\\\"b\\\\c\"");
     }
+
+    #[test]
+    fn gmail_msgid_fetch_response_is_parsed() {
+        let raw = b"* 1 FETCH (UID 101 X-GM-MSGID 1834567890123456789)\r\n\
+                    * 2 FETCH (X-GM-MSGID 1834567890123456790 UID 102)\r\n\
+                    * 3 FETCH (UID 103 FLAGS (\\Seen))\r\n\
+                    * OK [HIGHESTMODSEQ 12] done\r\n";
+        assert!(
+            imap_proto::parse_response(b"* 1 FETCH (UID 101 X-GM-MSGID 1834567890123456789)\r\n")
+                .is_ok(),
+            "the IMAP response reader must accept Gmail's X-GM-MSGID attribute"
+        );
+        let parsed = parse_gmail_msgid_response(raw);
+        assert_eq!(parsed.get(&101), Some(&1834567890123456789));
+        assert_eq!(parsed.get(&102), Some(&1834567890123456790));
+        assert!(!parsed.contains_key(&103));
+        assert_eq!(parsed.len(), 2);
+    }
 }
 
 const MAX_INDEX_BODY: usize = 1_000_000;
@@ -911,6 +998,7 @@ fn run_worker(
     repair: &HashSet<(String, u32)>,
     tx: mpsc::Sender<ImapEvent>,
     cancel: CancellationToken,
+    dedupe: Arc<StdMutex<GmailDedupeIndex>>,
 ) -> Result<()> {
     let mut folders: Option<Vec<String>> = None;
     let mut last_error = CoreError::protocol("IMAP", "Не удалось получить список папок");
@@ -946,6 +1034,15 @@ fn run_worker(
                     .collect();
                 list.sort();
                 list.dedup();
+                if provider == Provider::Gmail {
+                    // Process canonical folders first: INBOX, labels, other
+                    // Gmail folders, virtual duplicate views last.
+                    list.sort_by(|left, right| {
+                        gmail_folder_priority(left)
+                            .cmp(&gmail_folder_priority(right))
+                            .then_with(|| left.cmp(right))
+                    });
+                }
                 let _ = session.logout();
                 folders = Some(list);
                 break;
@@ -1177,71 +1274,167 @@ fn run_worker(
             }
         }
 
-        for chunk in new_uids.chunks(10) {
-            if cancel.is_cancelled() {
-                return Ok(());
+        if provider == Provider::Gmail {
+            // Backfill Gmail message ids for canonical items that do not have
+            // one persisted yet (including mail archived by old versions).
+            let missing_uids: Vec<u32> = {
+                let index = dedupe
+                    .lock()
+                    .map_err(|_| CoreError::internal("Gmail dedupe index lock poisoned"))?;
+                all.iter()
+                    .copied()
+                    .filter(|uid| {
+                        index
+                            .missing_msgid
+                            .contains(&format!("{folder}/{uid}#{uid_validity}"))
+                    })
+                    .collect()
+            };
+            if !missing_uids.is_empty() {
+                let mut backfill_ok = true;
+                for chunk in missing_uids.chunks(400) {
+                    if cancel.is_cancelled() {
+                        return Ok(());
+                    }
+                    let set = join_uids(chunk);
+                    match raw_gmail_msgids(&mut session, &set) {
+                        Ok(found) => {
+                            let mut updates = Vec::new();
+                            for uid in chunk {
+                                let Some(msgid) = found.get(uid).copied() else {
+                                    continue;
+                                };
+                                let remote_id = format!("{folder}/{uid}#{uid_validity}");
+                                if let Ok(mut index) = dedupe.lock() {
+                                    index.missing_msgid.remove(&remote_id);
+                                    index.by_msgid.insert(msgid, remote_id.clone());
+                                }
+                                updates.push((remote_id, msgid));
+                            }
+                            if !updates.is_empty() && !send(ImapEvent::GmailIdsBatch { updates }) {
+                                return Ok(());
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                folder = %folder,
+                                error = %error,
+                                detail = %imap_error_detail(&error),
+                                "IMAP Gmail X-GM-MSGID backfill failed; will retry next run"
+                            );
+                            backfill_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if backfill_ok {
+                    tracing::info!(
+                        folder = %folder,
+                        missing = missing_uids.len(),
+                        "Gmail X-GM-MSGID backfill completed"
+                    );
+                }
             }
-            tracing::debug!(
-                folder = %folder,
-                uids = ?chunk,
-                "IMAP BODY batch fetch"
-            );
-            let messages = fetch_batch(&mut session, provider, &folder, chunk);
-            let fetched = messages.len();
-            for message in messages {
-                let FetchedBody {
-                    uid,
-                    flags,
-                    mut internal_date,
-                    raw,
-                } = message;
-                if internal_date.is_none() {
-                    internal_date = fetch_internal_date(&mut session, uid);
-                }
-                let parser = MessageParser::default();
-                let parsed = parser.parse(&raw);
-                let subject = parsed
-                    .as_ref()
-                    .and_then(|message| message.subject())
-                    .map(str::to_string);
-                let message_id = parsed
-                    .as_ref()
-                    .and_then(|message| message.message_id())
-                    .map(str::to_string);
-                let mut search = parsed.as_ref().map(search_document).unwrap_or_default();
-                if search.sent_at.is_none() {
-                    // Drafts often have no Date header; INTERNALDATE is the
-                    // server-side timestamp mail clients display.
-                    search.sent_at = internal_date.map(|date| date.with_timezone(&Utc));
-                }
-                tracing::debug!(
-                    folder = %folder,
-                    uid,
-                    bytes = raw.len(),
-                    "IMAP message body fetched"
-                );
-                if !send(ImapEvent::Message {
-                    folder: folder.clone(),
-                    uid,
-                    uid_validity,
-                    flags,
-                    internal_date,
-                    raw,
-                    subject,
-                    message_id,
-                    search,
-                }) {
+
+            for meta_chunk in new_uids.chunks(200) {
+                if cancel.is_cancelled() {
                     return Ok(());
                 }
+                let set = join_uids(meta_chunk);
+                let fetched = match raw_gmail_msgids(&mut session, &set) {
+                    Ok(found) => found,
+                    Err(error) => {
+                        tracing::warn!(
+                            folder = %folder,
+                            error = %error,
+                            detail = %imap_error_detail(&error),
+                            uids = ?meta_chunk,
+                            "IMAP Gmail X-GM-MSGID lookup failed; messages will be checked on the next run"
+                        );
+                        HashMap::new()
+                    }
+                };
+                let mut unique = Vec::new();
+                let mut duplicates: Vec<(u32, String, String, Option<u64>)> = Vec::new();
+                let mut chunk_known: HashMap<u64, String> = HashMap::new();
+                for &uid in meta_chunk {
+                    let msgid = fetched.get(&uid).copied();
+                    let canonical = if let Some(msgid) = msgid {
+                        let from_archive = dedupe
+                            .lock()
+                            .ok()
+                            .and_then(|index| index.by_msgid.get(&msgid).cloned());
+                        from_archive.or_else(|| chunk_known.get(&msgid).cloned())
+                    } else {
+                        None
+                    };
+                    if let Some(canonical) = canonical {
+                        duplicates.push((uid, canonical, folder.clone(), msgid));
+                    } else {
+                        if let Some(msgid) = msgid {
+                            chunk_known.insert(msgid, format!("{folder}/{uid}#{uid_validity}"));
+                        }
+                        unique.push(uid);
+                    }
+                }
+                if !unique.is_empty() {
+                    let ids: HashMap<u32, u64> = unique
+                        .iter()
+                        .filter_map(|uid| fetched.get(uid).map(|msgid| (*uid, *msgid)))
+                        .collect();
+                    if !fetch_and_emit_bodies(
+                        &mut session,
+                        provider,
+                        &folder,
+                        uid_validity,
+                        &unique,
+                        &ids,
+                        &cancel,
+                        &dedupe,
+                        &send,
+                    ) {
+                        return Ok(());
+                    }
+                }
+                if !duplicates.is_empty() {
+                    let max_uid = duplicates
+                        .iter()
+                        .map(|(uid, _, _, _)| *uid)
+                        .max()
+                        .unwrap_or_default();
+                    let count = duplicates.len();
+                    let updates = duplicates
+                        .into_iter()
+                        .map(|(_, canonical, folder, msgid)| (canonical, folder, msgid))
+                        .collect();
+                    tracing::debug!(
+                        folder = %folder,
+                        count,
+                        max_uid,
+                        "Gmail duplicate new messages skipped (bodies not downloaded)"
+                    );
+                    if !send(ImapEvent::Duplicates {
+                        folder: folder.clone(),
+                        uid_validity,
+                        max_uid,
+                        updates,
+                    }) {
+                        return Ok(());
+                    }
+                }
             }
-            if fetched < chunk.len() {
-                tracing::warn!(
-                    folder = %folder,
-                    requested = chunk.len(),
-                    fetched,
-                    "IMAP: часть писем не удалось прочитать и она пропущена; подробности выше"
-                );
-            }
+        } else if !fetch_and_emit_bodies(
+            &mut session,
+            provider,
+            &folder,
+            uid_validity,
+            &new_uids,
+            &HashMap::new(),
+            &cancel,
+            &dedupe,
+            &send,
+        ) {
+            return Ok(());
         }
         let _ = session.logout();
     }
@@ -1257,6 +1450,154 @@ fn run_worker(
     }
     send(ImapEvent::Done);
     Ok(())
+}
+
+/// Downloads full bodies only for messages that are not known Gmail
+/// duplicates. `gmail_ids` holds the already fetched `X-GM-MSGID` for these
+/// UIDs so the meta stored with each message carries the account-wide id.
+#[allow(clippy::too_many_arguments)]
+fn fetch_and_emit_bodies<F: Fn(ImapEvent) -> bool>(
+    session: &mut TlsSession,
+    provider: Provider,
+    folder: &str,
+    uid_validity: u32,
+    uids: &[u32],
+    gmail_ids: &HashMap<u32, u64>,
+    cancel: &CancellationToken,
+    dedupe: &Arc<StdMutex<GmailDedupeIndex>>,
+    send: &F,
+) -> bool {
+    for chunk in uids.chunks(10) {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        tracing::debug!(
+            folder = %folder,
+            uids = ?chunk,
+            "IMAP BODY batch fetch"
+        );
+        let messages = fetch_batch(session, provider, folder, chunk);
+        let fetched = messages.len();
+        for message in messages {
+            let FetchedBody {
+                uid,
+                flags,
+                mut internal_date,
+                raw,
+            } = message;
+            if internal_date.is_none() {
+                internal_date = fetch_internal_date(session, uid);
+            }
+            let parser = MessageParser::default();
+            let parsed = parser.parse(&raw);
+            let subject = parsed
+                .as_ref()
+                .and_then(|message| message.subject())
+                .map(str::to_string);
+            let message_id = parsed
+                .as_ref()
+                .and_then(|message| message.message_id())
+                .map(str::to_string);
+            let mut search = parsed.as_ref().map(search_document).unwrap_or_default();
+            if search.sent_at.is_none() {
+                // Drafts often have no Date header; INTERNALDATE is the
+                // server-side timestamp mail clients display.
+                search.sent_at = internal_date.map(|date| date.with_timezone(&Utc));
+            }
+            tracing::debug!(
+                folder = %folder,
+                uid,
+                bytes = raw.len(),
+                "IMAP message body fetched"
+            );
+            let gmail_msgid = gmail_ids.get(&uid).copied();
+            let remote_id = format!("{folder}/{uid}#{uid_validity}");
+            if let Some(msgid) = gmail_msgid {
+                if let Ok(mut index) = dedupe.lock() {
+                    index.missing_msgid.remove(&remote_id);
+                    index.by_msgid.insert(msgid, remote_id.clone());
+                    index.canonical_remote_ids.insert(remote_id);
+                }
+            } else if provider == Provider::Gmail {
+                if let Ok(mut index) = dedupe.lock() {
+                    index.missing_msgid.insert(remote_id.clone());
+                    index.canonical_remote_ids.insert(remote_id);
+                }
+            }
+            if !send(ImapEvent::Message {
+                folder: folder.to_string(),
+                uid,
+                uid_validity,
+                flags,
+                internal_date,
+                raw,
+                subject,
+                message_id,
+                search,
+                gmail_msgid,
+            }) {
+                return false;
+            }
+        }
+        if fetched < chunk.len() {
+            tracing::warn!(
+                folder = %folder,
+                requested = chunk.len(),
+                fetched,
+                "IMAP: часть писем не удалось прочитать и она пропущена; подробности выше"
+            );
+        }
+    }
+    true
+}
+
+/// Fetches Gmail's immutable message ids for the given UIDs using a tiny
+/// FETCH command. The response contains a Gmail extension attribute that the
+/// generic `imap-proto` parser does not know, so extract the two integers
+/// directly from each untagged FETCH line.
+fn raw_gmail_msgids(
+    session: &mut TlsSession,
+    uid_set: &str,
+) -> std::result::Result<HashMap<u32, u64>, imap::Error> {
+    let command = format!("UID FETCH {uid_set} (UID X-GM-MSGID)");
+    let bytes = session.run_command_and_read_response(command)?;
+    Ok(parse_gmail_msgid_response(&bytes))
+}
+
+fn parse_gmail_msgid_response(bytes: &[u8]) -> HashMap<u32, u64> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut result = HashMap::new();
+    for line in text.split(['\r', '\n']).filter(|line| !line.is_empty()) {
+        let upper = line.to_ascii_uppercase();
+        if !upper.contains("FETCH") {
+            continue;
+        }
+        let Some(uid) = number_after(&upper, "UID ") else {
+            continue;
+        };
+        let Some(msgid) = number_after::<u64>(&upper, "X-GM-MSGID ") else {
+            continue;
+        };
+        result.insert(uid, msgid);
+    }
+    result
+}
+
+fn number_after<T: std::str::FromStr>(upper: &str, key: &str) -> Option<T> {
+    let mut start = 0_usize;
+    while let Some(offset) = upper[start..].find(key) {
+        let pos = start + offset + key.len();
+        let digits: String = upper[pos..]
+            .trim_start()
+            .chars()
+            .take_while(|character| character.is_ascii_digit())
+            .collect();
+        if let Ok(value) = digits.parse::<T>() {
+            return Some(value);
+        }
+        start = pos;
+    }
+    None
 }
 
 fn join_uids(uids: &[u32]) -> String {

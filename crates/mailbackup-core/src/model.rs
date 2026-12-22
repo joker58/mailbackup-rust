@@ -802,6 +802,15 @@ pub struct EntryMeta {
     pub calendar_name: Option<String>,
     #[serde(default)]
     pub addressbook_name: Option<String>,
+    /// Gmail's account-wide immutable message id (`X-GM-MSGID`). It is stable
+    /// across INBOX, labels, All Mail and other Gmail folders, unlike IMAP UIDs.
+    #[serde(default)]
+    pub gmail_msgid: Option<u64>,
+    /// Folders/labels in which this message was seen. For Gmail only one
+    /// canonical copy is stored; other folders are recorded here instead of
+    /// creating duplicate archive items.
+    #[serde(default)]
+    pub folders: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
