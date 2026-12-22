@@ -66,28 +66,16 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "MailBackup-Rust ${{ github.ref_name }}"
           releaseBody: |
-            MailBackup-Rust 0.4.0
+            MailBackup-Rust 0.4.1
 
-            Google OAuth 2.0 for Gmail IMAP
+            Gmail deduplication and faster IMAP sync
 
-            - Sign in through the system browser with PKCE (S256), a random loopback callback and state validation.
-            - Use the built-in MailBackup-Rust Desktop OAuth client in release builds. Its credentials are injected at build time from GitHub Actions and are not stored in the repository.
-            - Import a custom Desktop OAuth client JSON or enter a Client ID / Client Secret in Settings (advanced).
-            - Gmail IMAP uses XOAUTH2; access tokens are refreshed automatically before backup runs.
-
-            IMAP reliability and backup locking
-
-            - A fresh authenticated IMAP session is used for each folder.
-            - Folder listing, SELECT and UID SEARCH are retried with reconnect and backoff after transient network errors.
-            - If a folder still fails, other folders continue syncing and the failed folder is reported without marking its messages as deleted.
-            - Long syncs automatically retry with a fresh session and fresh OAuth access token when the connection drops or the access token expires; progress resumes from saved cursors.
-            - The backup lock is now an OS-level file lock: a stale lock from a closed or crashed GUI/service process no longer blocks the next backup.
-
-            Other improvements
-
-            - Tabbed Settings with a dedicated OAuth client section.
-            - Excel dashboard export, improved Windows service status/control, schedule reload and Event Log logging.
-            - Encrypted-file secret vault is the default, with Windows service account compatibility.
+            - Store one canonical archive item per Gmail message using `X-GM-MSGID`; message bodies are not downloaded again from INBOX, All Mail, Important, Starred or labels.
+            - Keep Gmail folder/label membership in metadata and collapse existing duplicate archive copies, including duplicates accumulated by older versions.
+            - Track CONDSTORE `HIGHESTMODSEQ` and refresh only changed flags with `CHANGEDSINCE`; on servers without CONDSTORE the full flag pass is throttled to once per 24 hours.
+            - Batch flag updates in memory and in the SQLite index, avoiding per-message SELECT/UPDATE round trips.
+            - Fix remaining English localization details (byte units, account search, restore labels and Settings hints).
+            - Add English-interface screenshots of every screen and Settings tab to the README, with email addresses and message subjects/senders/recipients blurred.
 
             Artifacts: Windows MSI/NSIS; Linux DEB/AppImage/RPM.
             The app checks GitHub Releases for updates; signed `latest.json` manifests are used when published, with a fallback to the GitHub Releases API.
