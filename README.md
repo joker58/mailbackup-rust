@@ -18,6 +18,31 @@ can be mirrored to S3-compatible storage.
 [Download releases](https://github.com/joker58/mailbackup-rust/releases) ·
 [MIT License](LICENSE)
 
+## Screenshots
+
+English-interface screenshots of every main screen (and all Settings tabs) are
+available locally in [docs/screenshots](docs/screenshots/). Email addresses,
+message subjects, senders and recipients are blurred on the screenshots.
+
+| Screen | Preview |
+| --- | --- |
+| Dashboard | ![Dashboard](docs/screenshots/dashboard.png) |
+| Accounts | ![Accounts](docs/screenshots/accounts.png) |
+| Archive | ![Archive](docs/screenshots/archive.png) |
+| Run history | ![Run history](docs/screenshots/history.png) |
+| Restore | ![Restore](docs/screenshots/restore.png) |
+| Verify archive | ![Verify archive](docs/screenshots/verify.png) |
+| Settings — General | ![Settings General](docs/screenshots/settings-general.png) |
+| Settings — Schedule | ![Settings Schedule](docs/screenshots/settings-schedule.png) |
+| Settings — Windows service | ![Settings Windows service](docs/screenshots/settings-service.png) |
+| Settings — Mail & notifications | ![Settings Mail and notifications](docs/screenshots/settings-mail-notifications.png) |
+| Settings — Storage | ![Settings Storage](docs/screenshots/settings-storage.png) |
+| Settings — IMAP directory | ![Settings IMAP directory](docs/screenshots/settings-imap-directory.png) |
+| Settings — About | ![Settings About](docs/screenshots/settings-about.png) |
+
+Open [docs/screenshots/index.html](docs/screenshots/index.html) in a browser
+for a local gallery view.
+
 ## Why MailBackup-Rust?
 
 - **Everything is a file.** No vendor lock-in and no proprietary database:

@@ -214,10 +214,10 @@
   </div>
   <div class="card tight kpi-card">
     <div class="kpi-label">{$t("dashboard.kpiFreeDisk")}</div>
-    <div class="kpi-value">{disk ? formatBytes(disk.availableBytes) : "—"}</div>
+    <div class="kpi-value">{disk ? formatBytes(disk.availableBytes, $locale) : "—"}</div>
     <div class="kpi-hint">
       {disk
-        ? $t("dashboard.kpiDiskTotal").replace("{total}", formatBytes(disk.totalBytes))
+        ? $t("dashboard.kpiDiskTotal").replace("{total}", formatBytes(disk.totalBytes, $locale))
         : $t("dashboard.kpiDiskUnknown")}
     </div>
   </div>
@@ -371,7 +371,7 @@
               </div>
             </td>
             <td><strong>{view.mail.count.toLocaleString()}</strong></td>
-            <td>{formatBytes(view.mail.bytes)}</td>
+            <td>{formatBytes(view.mail.bytes, $locale)}</td>
             <td class="subtle" title={view.mail.lastBackupAt ?? ""}>{formatDate(view.mail.lastBackupAt)}</td>
             {#each DATA_KINDS as kind}
               {@const status = accountStatus(view, kind)}

@@ -90,7 +90,7 @@
             <td>{$t(`trigger.${run.trigger}`)}</td>
             <td>{formatDate(run.startedAt)}</td>
             <td>{run.accountsDone} / {run.accountsTotal}{#if run.accountsFailed} · {$t("history.errors")} {run.accountsFailed}{/if}</td>
-            <td class="subtle">{run.stats ? formatBytes(run.stats.bytes) : ""}</td>
+            <td class="subtle">{run.stats ? formatBytes(run.stats.bytes, $locale) : ""}</td>
           </tr>
         {/each}
       </tbody>
@@ -120,7 +120,7 @@
       </div>
       <div class="card tight">
         <div class="subtle">{$t("history.size")}</div>
-        <div>{formatBytes(selected.run.stats?.bytes ?? 0)}</div>
+        <div>{formatBytes(selected.run.stats?.bytes ?? 0, $locale)}</div>
       </div>
     </div>
 

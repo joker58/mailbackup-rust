@@ -4,6 +4,7 @@
   import AccountSelect from "../components/AccountSelect.svelte";
   import Icon from "../components/Icon.svelte";
   import { api, saveBase64File } from "../api";
+  import { locale } from "../i18n";
   import { accounts, toast } from "../stores";
   import { formatBytes, formatDate, kindLabel } from "../format";
   import { decodeImapFolder } from "../imap";
@@ -394,7 +395,7 @@
     {#each folders as entry}
       <button class="folder-row" class:active={folder === entry.scope} type="button" onclick={() => pickFolder(entry.scope)}>
         <span class="folder-name" title={decodeImapFolder(entry.scope)}>{decodeImapFolder(entry.scope)}</span>
-        <span class="folder-meta">{entry.count} · {formatBytes(entry.bytes)}</span>
+        <span class="folder-meta">{entry.count} · {formatBytes(entry.bytes, $locale)}</span>
       </button>
     {/each}
     {#if folders.length === 0}
@@ -457,7 +458,7 @@
               <td class="subtle">{item.from ?? "—"}</td>
               <td class="subtle">{item.to ?? "—"}</td>
               <td class="subtle">{formatDate(item.sentAt)}</td>
-              <td>{formatBytes(item.sizeBytes)}</td>
+              <td>{formatBytes(item.sizeBytes, $locale)}</td>
               <td class="subtle" title={decodeImapFolder(item.scope)}>{decodeImapFolder(item.scope)}</td>
             </tr>
           {/each}
@@ -504,7 +505,7 @@
           <div class="archive-attachment">
             <div>
               <div>{attachment.name}</div>
-              <div class="subtle">{attachment.contentType} · {formatBytes(attachment.size)}</div>
+              <div class="subtle">{attachment.contentType} · {formatBytes(attachment.size, $locale)}</div>
             </div>
             <button class="btn btn-ghost" type="button" onclick={() => downloadAttachment(attachment.index, attachment.name)}>
               <Icon name="download" size={14} /> Скачать

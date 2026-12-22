@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api, saveTextFile } from "../api";
-  import { t } from "../i18n";
+  import { t, locale } from "../i18n";
   import { accounts, restoreLive, toast } from "../stores";
   import {
     DATA_KINDS,
@@ -232,7 +232,7 @@
         {#each DATA_KINDS as kind}
           <label class="check">
             <input type="checkbox" checked={kinds.includes(kind)} onchange={() => toggleKind(kind)} />
-            <span>{kindLabel(kind, "ru")}</span>
+            <span>{kindLabel(kind, $locale)}</span>
           </label>
         {/each}
       </div>
@@ -254,7 +254,7 @@
     {#each DATA_KINDS as kind}
       <div class="field">
         <label for={`target-pw-${kind}`}>
-          {$t("restore.passwordFor")}: {kindLabel(kind, "ru")}
+          {$t("restore.passwordFor")}: {kindLabel(kind, $locale)}
         </label>
         <input
           id={`target-pw-${kind}`}

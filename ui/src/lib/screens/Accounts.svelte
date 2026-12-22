@@ -301,8 +301,8 @@
     <input
       class="input accounts-search"
       type="search"
-      placeholder="Поиск по email…"
-      aria-label="Поиск ящиков по email"
+      placeholder={$t("accounts.searchPlaceholder")}
+      aria-label={$t("accounts.searchLabel")}
       bind:value={searchQuery}
       oninput={() => (page = 1)}
     />
@@ -356,7 +356,7 @@
             </td>
             <td><span class="badge">{view.account.provider}</span></td>
             <td><strong>{view.mail.count.toLocaleString()}</strong></td>
-            <td>{formatBytes(view.mail.bytes)}</td>
+            <td>{formatBytes(view.mail.bytes, $locale)}</td>
             <td class="subtle" title={view.mail.lastBackupAt ?? ""}>{formatDate(view.mail.lastBackupAt)}</td>
             {#each DATA_KINDS as kind}
               {@const status = accountStatus(view, kind)}

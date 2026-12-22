@@ -14,9 +14,15 @@ export function formatDate(value: string | null | undefined): string {
   });
 }
 
-export function formatBytes(bytes: number | null | undefined): string {
-  if (!bytes || bytes <= 0) return "0 Б";
-  const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+export function formatBytes(
+  bytes: number | null | undefined,
+  lang: Lang = "en"
+): string {
+  const units =
+    lang === "ru"
+      ? ["Б", "КБ", "МБ", "ГБ", "ТБ"]
+      : ["B", "KB", "MB", "GB", "TB"];
+  if (!bytes || bytes <= 0) return `0 ${units[0]}`;
   let value = bytes;
   let index = 0;
   while (value >= 1024 && index < units.length - 1) {
