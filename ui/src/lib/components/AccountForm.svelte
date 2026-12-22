@@ -230,136 +230,158 @@
     <span>Включён</span>
   </label>
 
-  <h2 class="section-title" style="margin-top:6px">Почта (IMAP)</h2>
-  <div class="field-row">
-    <div class="field">
-      <label for="imap-host">Сервер</label>
-      <input id="imap-host" class="input" bind:value={imapHost} placeholder="imap.yandex.ru" />
-    </div>
-    <div class="field">
-      <label for="imap-port">Порт</label>
-      <input id="imap-port" class="input" type="number" bind:value={imapPort} />
-    </div>
+  <div class="warning" style="margin-bottom:14px">
+    Для Яндекса и Mail.ru нужны пароли приложений, а не основной пароль. Включите IMAP в настройках
+    ящика. Пустое поле пароля означает, что этот тип данных не будет копироваться.
   </div>
-  <div class="field-row">
-    <div class="field">
-      <label for="imap-security">Шифрование</label>
-      <select id="imap-security" class="select" bind:value={imapSecurity}>
-        <option value="implicit">SSL/TLS (993)</option>
-        <option value="start_tls">STARTTLS (143)</option>
-        <option value="plain">Без шифрования (не рекомендуется)</option>
-      </select>
+
+  <section class="account-group">
+    <h2 class="section-title">Почта (IMAP)</h2>
+    <div class="field-row">
+      <div class="field">
+        <label for="imap-host">Сервер</label>
+        <input id="imap-host" class="input" bind:value={imapHost} placeholder="imap.yandex.ru" />
+      </div>
+      <div class="field">
+        <label for="imap-port">Порт</label>
+        <input id="imap-port" class="input" type="number" bind:value={imapPort} />
+      </div>
     </div>
-    <div class="field">
-      <label for="imap-username">Логин (если не совпадает с адресом)</label>
-      <input id="imap-username" class="input" bind:value={imapUsername} />
-    </div>
-  </div>
-  <div class="field-row">
-    <div class="field">
-      <label for="imap-auth">{$t("accountForm.imapAuth")}</label>
-      <select id="imap-auth" class="select" bind:value={imapAuth}>
-        <option value="password">{$t("accountForm.authPassword")}</option>
-        {#if provider === "gmail"}
-          <option value="oauth2">{$t("accountForm.authOAuth")}</option>
-        {/if}
-      </select>
+    <div class="field-row">
+      <div class="field">
+        <label for="imap-security">Шифрование</label>
+        <select id="imap-security" class="select" bind:value={imapSecurity}>
+          <option value="implicit">SSL/TLS (993)</option>
+          <option value="start_tls">STARTTLS (143)</option>
+          <option value="plain">Без шифрования (не рекомендуется)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="imap-auth">{$t("accountForm.imapAuth")}</label>
+        <select id="imap-auth" class="select" bind:value={imapAuth}>
+          <option value="password">{$t("accountForm.authPassword")}</option>
+          {#if provider === "gmail"}
+            <option value="oauth2">{$t("accountForm.authOAuth")}</option>
+          {/if}
+        </select>
+      </div>
     </div>
     {#if imapAuth === "oauth2"}
-      <div class="field">
-        <label for="google-oauth-button">Google</label>
-        <button
-          id="google-oauth-button"
-          class="btn"
-          type="button"
-          onclick={connectGoogleNow}
-          disabled={saving}
-        >
-          {oauthConnected ? $t("accountForm.oauthReconnect") : $t("accountForm.oauthConnect")}
-        </button>
-        <div class="hint">
-          {oauthConnected ? $t("accountForm.oauthConnected") : $t("accountForm.oauthNotConnected")}
+      <div class="field-row">
+        <div class="field">
+          <label for="imap-username">Логин (если не совпадает с адресом)</label>
+          <input id="imap-username" class="input" bind:value={imapUsername} />
+        </div>
+        <div class="field">
+          <label for="google-oauth-button">Google</label>
+          <button
+            id="google-oauth-button"
+            class="btn"
+            type="button"
+            onclick={connectGoogleNow}
+            disabled={saving}
+          >
+            {oauthConnected ? $t("accountForm.oauthReconnect") : $t("accountForm.oauthConnect")}
+          </button>
+          <div class="hint">
+            {oauthConnected ? $t("accountForm.oauthConnected") : $t("accountForm.oauthNotConnected")}
+          </div>
         </div>
       </div>
+      <div class="hint" style="margin-bottom:12px">{$t("accountForm.oauthHint")}</div>
+    {:else}
+      <div class="field-row">
+        <div class="field">
+          <label for="imap-username">Логин (если не совпадает с адресом)</label>
+          <input id="imap-username" class="input" bind:value={imapUsername} />
+        </div>
+        {#if !isEdit}
+          <div class="field">
+            <label for="pw-mail">Пароль почты</label>
+            <input id="pw-mail" class="input" type="password" bind:value={mailPassword} autocomplete="new-password" />
+          </div>
+        {/if}
+      </div>
+      {#if isEdit}
+        <div class="hint" style="margin-bottom:12px">
+          Пароль почты хранится в защищённом хранилище и меняется в разделе «Ящики» → «Пароли».
+        </div>
+      {/if}
     {/if}
-  </div>
-  {#if imapAuth === "oauth2"}
-    <div class="hint" style="margin-bottom:12px">{$t("accountForm.oauthHint")}</div>
-  {/if}
+  </section>
 
-  <h2 class="section-title" style="margin-top:6px">Файлы</h2>
-  <div class="field-row">
-    <div class="field">
-      <label for="files-mode">Режим</label>
-      <select id="files-mode" class="select" bind:value={filesMode}>
-        <option value="web_dav">WebDAV</option>
-        <option value="yandex_rest">Яндекс.Диск REST (OAuth)</option>
-      </select>
+  <section class="account-group">
+    <h2 class="section-title">Файлы</h2>
+    <div class="field-row">
+      <div class="field">
+        <label for="files-mode">Режим</label>
+        <select id="files-mode" class="select" bind:value={filesMode}>
+          <option value="web_dav">WebDAV</option>
+          <option value="yandex_rest">Яндекс.Диск REST (OAuth)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="webdav-url">WebDAV URL</label>
+        <input id="webdav-url" class="input" bind:value={webdavUrl} placeholder="https://webdav.yandex.ru/" />
+      </div>
     </div>
-    <div class="field">
-      <label for="webdav-url">WebDAV URL</label>
-      <input id="webdav-url" class="input" bind:value={webdavUrl} placeholder="https://webdav.yandex.ru/" />
-    </div>
-  </div>
-  <div class="field">
-    <label for="webdav-user">Логин WebDAV</label>
-    <input id="webdav-user" class="input" bind:value={webdavUsername} placeholder="по умолчанию — адрес почты" />
-  </div>
-
-  <h2 class="section-title" style="margin-top:6px">Контакты и календарь</h2>
-  <div class="field-row">
-    <div class="field">
-      <label for="carddav-url">CardDAV URL</label>
-      <input
-        id="carddav-url"
-        class="input"
-        bind:value={carddavUrl}
-        placeholder="https://carddav.yandex.ru/"
-      />
-      {#if provider === "mailru"}
-        <div class="subtle" style="margin-top:5px">
-          Для контактов Mail.ru создайте отдельный пароль приложения с типом
-          CardDAV (нужен привязанный телефон) и укажите его в поле «Пароль
-          контактов». Адрес сервера: https://carddav.mail.ru/.
+    <div class="field-row">
+      <div class="field">
+        <label for="webdav-user">Логин WebDAV</label>
+        <input id="webdav-user" class="input" bind:value={webdavUsername} placeholder="по умолчанию — адрес почты" />
+      </div>
+      {#if !isEdit}
+        <div class="field">
+          <label for="pw-files">Пароль файлов</label>
+          <input id="pw-files" class="input" type="password" bind:value={filesPassword} autocomplete="new-password" />
         </div>
       {/if}
     </div>
-    <div class="field">
-      <label for="caldav-url">CalDAV URL</label>
-      <input id="caldav-url" class="input" bind:value={caldavUrl} placeholder="https://caldav.yandex.ru/" />
-    </div>
-  </div>
+  </section>
 
-  {#if !isEdit}
-    <div class="warning" style="margin-bottom:14px">
-      Для Яндекса и Mail.ru нужны пароли приложений, а не основной пароль. Включите IMAP в настройках
-      ящика. Пустое поле означает, что этот тип данных не будет копироваться.
-    </div>
+  <section class="account-group">
+    <h2 class="section-title">Контакты (CardDAV)</h2>
     <div class="field-row">
       <div class="field">
-        {#if imapAuth === "oauth2"}
-          <div class="hint">{$t("accountForm.oauthNoPassword")}</div>
-        {:else}
-          <label for="pw-mail">Пароль почты</label>
-          <input id="pw-mail" class="input" type="password" bind:value={mailPassword} autocomplete="new-password" />
+        <label for="carddav-url">CardDAV URL</label>
+        <input
+          id="carddav-url"
+          class="input"
+          bind:value={carddavUrl}
+          placeholder="https://carddav.yandex.ru/"
+        />
+        {#if provider === "mailru"}
+          <div class="subtle" style="margin-top:5px">
+            Для контактов Mail.ru создайте отдельный пароль приложения с типом
+            CardDAV (нужен привязанный телефон) и укажите его в поле «Пароль
+            контактов». Адрес сервера: https://carddav.mail.ru/.
+          </div>
         {/if}
       </div>
-      <div class="field">
-        <label for="pw-files">Пароль файлов</label>
-        <input id="pw-files" class="input" type="password" bind:value={filesPassword} autocomplete="new-password" />
-      </div>
+      {#if !isEdit}
+        <div class="field">
+          <label for="pw-contacts">Пароль контактов</label>
+          <input id="pw-contacts" class="input" type="password" bind:value={contactsPassword} autocomplete="new-password" />
+        </div>
+      {/if}
     </div>
+  </section>
+
+  <section class="account-group">
+    <h2 class="section-title">Календарь (CalDAV)</h2>
     <div class="field-row">
       <div class="field">
-        <label for="pw-contacts">Пароль контактов</label>
-        <input id="pw-contacts" class="input" type="password" bind:value={contactsPassword} autocomplete="new-password" />
+        <label for="caldav-url">CalDAV URL</label>
+        <input id="caldav-url" class="input" bind:value={caldavUrl} placeholder="https://caldav.yandex.ru/" />
       </div>
-      <div class="field">
-        <label for="pw-calendar">Пароль календаря</label>
-        <input id="pw-calendar" class="input" type="password" bind:value={calendarPassword} autocomplete="new-password" />
-      </div>
+      {#if !isEdit}
+        <div class="field">
+          <label for="pw-calendar">Пароль календаря</label>
+          <input id="pw-calendar" class="input" type="password" bind:value={calendarPassword} autocomplete="new-password" />
+        </div>
+      {/if}
     </div>
-  {/if}
+  </section>
 
   {#if error}
     <div class="error-text" style="margin-top:10px">{error}</div>
@@ -372,3 +394,16 @@
     </button>
   {/snippet}
 </Modal>
+
+<style>
+  .account-group {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 14px 2px;
+    margin: 0 0 14px;
+  }
+  .account-group .section-title {
+    font-size: 14px;
+    margin: 0 0 12px;
+  }
+</style>

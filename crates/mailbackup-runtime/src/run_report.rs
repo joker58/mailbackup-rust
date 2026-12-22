@@ -191,6 +191,18 @@ fn clean_error(error: Option<&str>) -> Option<&str> {
     error.map(str::trim).filter(|text| !text.is_empty())
 }
 
+fn account_has_errors(account: &RunAccount) -> bool {
+    if matches!(account.status, RunStatus::Failed | RunStatus::Partial) {
+        return true;
+    }
+    account.status != RunStatus::Cancelled
+        && account
+            .error
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|text| !text.is_empty())
+}
+
 fn plain_stats_lines(stats: &RunStats, indent: &str) -> String {
     format!(
         "{indent}Новых писем: {}\n\
@@ -243,12 +255,15 @@ fn render_plain(report: &RunReport<'_>) -> String {
     out.push_str(&plain_stats_lines(&report.stats, ""));
     out.push_str("\n\n");
 
-    out.push_str(&format!("ЯЩИКИ ({})\n", report.accounts.len()));
-    out.push_str("--------\n");
-    if report.accounts.is_empty() {
-        out.push_str("Список ящиков недоступен.\n");
-    } else {
-        for (index, account) in report.accounts.iter().enumerate() {
+    let failed_accounts: Vec<&RunAccount> = report
+        .accounts
+        .iter()
+        .filter(|account| account_has_errors(account))
+        .collect();
+    if !failed_accounts.is_empty() {
+        out.push_str(&format!("ЯЩИКИ С ОШИБКАМИ ({})\n", failed_accounts.len()));
+        out.push_str("-------------------\n");
+        for (index, account) in failed_accounts.iter().enumerate() {
             out.push_str(&format!("{}. {}\n", index + 1, account.email));
             out.push_str(&format!("   Статус: {}\n", status_label(account.status)));
             let period = match (account.started_at, account.finished_at) {
@@ -467,15 +482,19 @@ fn render_html(report: &RunReport<'_>) -> String {
     html.push_str(&html_kv("Ошибок", &errors_value));
     html.push_str("</table>");
 
-    // Accounts
-    html.push_str(&html_section_title(&format!(
-        "Ящики ({})",
-        report.accounts.len()
-    )));
-    if report.accounts.is_empty() {
-        html.push_str("<p style=\"margin:0;font-size:13px;line-height:1.5;color:#64748B;\">Список ящиков недоступен.</p>");
+    // Only accounts that finished with errors are actionable for the operator.
+    let failed_accounts: Vec<&RunAccount> = report
+        .accounts
+        .iter()
+        .filter(|account| account_has_errors(account))
+        .collect();
+    if !failed_accounts.is_empty() {
+        html.push_str(&html_section_title(&format!(
+            "Ящики с ошибками ({})",
+            failed_accounts.len()
+        )));
     }
-    for account in report.accounts {
+    for account in failed_accounts {
         let (acc_bg, acc_border, acc_text) = status_colors(account.status);
         html.push_str("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"width:100%;margin:0 0 12px 0;background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;border-collapse:separate;\"><tr><td style=\"padding:15px 16px;\">");
         html.push_str("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr>");
@@ -647,7 +666,9 @@ mod tests {
             .contains("87eb57d7-530b-40cf-9152-9aa4252dec61"));
         assert!(rendered.plain.contains("Ручной запуск"));
         assert!(rendered.plain.contains("Новых писем: 1 623"));
-        assert!(rendered.plain.contains("ferum666@gmail.com"));
+        assert!(!rendered.plain.contains("ferum666@gmail.com"));
+        assert!(rendered.plain.contains("ЯЩИКИ С ОШИБКАМИ (1)"));
+        assert!(rendered.plain.contains("second@example.com"));
         assert!(rendered
             .plain
             .contains("Ошибка:\n     IMAP <timeout> & retry"));
@@ -659,5 +680,7 @@ mod tests {
         assert!(rendered.html.contains("Новые данные за запуск"));
         assert!(rendered.plain.contains("ОШИБКИ ЗАПУСКА"));
         assert!(rendered.html.contains("Ошибки запуска"));
+        assert!(!rendered.html.contains("ferum666@gmail.com"));
+        assert!(rendered.html.contains("Ящики с ошибками (1)"));
     }
 }
